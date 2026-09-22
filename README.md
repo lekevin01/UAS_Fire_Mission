@@ -24,6 +24,7 @@ flowchart LR
     FC <-->|MAVLink| PI["Companion Computer<br/>Raspberry Pi 5"]
     CAM["Thermal and RGB Cameras"] --> PI
 ```
+![System Draft](docs/assets/SystemDraft.png)
 
 - **Flight controller:** runs PX4 and handles stabilization, navigation, and failsafes.
 - **Companion computer:** a Raspberry Pi 5 runs the mission logic and the detection pipeline, and commands the flight controller over MAVLink.
