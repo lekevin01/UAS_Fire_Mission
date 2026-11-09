@@ -1,6 +1,6 @@
 /**
  * @file main.cpp
- * @brief Connects to SITL and displays one stored position sample.
+ * @brief Connects to an aircraft and displays its reported state.
  */
 
 #include "vehicle/vehicle.hpp"
@@ -9,16 +9,27 @@
 #include <iostream>
 #include <thread>
 
-int main()
+int main(int argc, char** argv)
 {
     /*
-     * Connect and keep Vehicle alive while MAVSDK collects updates.
-     * This temporary observation period will later be replaced by
-     * mission execution.
+     * Expect the program name and one connection URL.
+     * Check before accessing argv[1].
+     */
+    if (argc != 2)
+    {
+        std::cerr << "Usage: " << argv[0] << " <connection_url>\n"
+                  << "Example: " << argv[0]
+                  << " udpin://0.0.0.0:14540\n";
+        return 1;
+    }
+
+    /*
+     * Use the supplied URL so the connection can be selected
+     * without changing and rebuilding the source.
      */
     Vehicle vehicle;
 
-    if (!vehicle.connect("udpin://0.0.0.0:14540"))
+    if (!vehicle.connect(argv[1]))
     {
         std::cerr << "Vehicle setup failed\n";
         return 1;
@@ -28,9 +39,18 @@ int main()
     std::this_thread::sleep_for(std::chrono::seconds{10});
 
     /*
-     * Read through Vehicle's public interface. The returned optional
-     * is empty if no position sample has been stored.
+     * Verify the connection remains active, then inspect the
+     * reported arming status and the stored position sample.
      */
+    if (!vehicle.is_connected())
+    {
+        std::cerr << "Vehicle disconnected during observation\n";
+        return 1;
+    }
+
+    std::cout << "PX4 reports armable: "
+              << vehicle.is_armable() << '\n';
+
     auto position = vehicle.local_position();
 
     if (!position.has_value())

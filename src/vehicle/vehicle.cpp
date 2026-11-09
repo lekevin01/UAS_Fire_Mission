@@ -4,6 +4,7 @@
  */
 
 #include "vehicle/vehicle.hpp"
+#include <mavsdk/system.hpp>
 
 #include <iostream>
 
@@ -58,6 +59,37 @@ bool Vehicle::connect(const std::string& url)
     }
 
     return true;
+}
+
+bool Vehicle::is_connected() const
+{
+    /*
+     * No System pointer exists until discovery succeeds.
+     * Once available, ask MAVSDK whether its heartbeat connection
+     * is still active.
+     */
+    if (!system_)
+    {
+        return false;
+    }
+
+    return system_->is_connected();
+}
+
+bool Vehicle::is_armable() const
+{
+    /*
+     * Require an active connection and a Telemetry plugin before
+     * reading PX4's reported health.
+     */
+    if (!is_connected() || !telemetry_)
+    {
+        return false;
+    }
+
+    mavsdk::Telemetry::Health health = telemetry_->health();
+
+    return health.is_armable;
 }
 
 bool Vehicle::configure_telemetry()

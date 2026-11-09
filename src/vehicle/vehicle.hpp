@@ -50,6 +50,19 @@ class Vehicle
          */
         std::optional<LocalPosition> local_position() const;
 
+        /**
+         * @brief Checks whether the discovered aircraft is currently connected.
+         * @return false before discovery or after the connection times out.
+         */
+        bool is_connected() const;
+
+        /**
+         * @brief Checks PX4's reported arming readiness.
+         * @return false if disconnected, telemetry is unavailable,
+         *         or PX4 does not report the aircraft as armable.
+         */
+        bool is_armable() const;
+
     private:
         /**
          * @brief Requests the update rate and registers the callback.
