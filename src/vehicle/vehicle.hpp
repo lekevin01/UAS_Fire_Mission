@@ -1,65 +1,102 @@
 /**
- * @file    vehicle.hpp
- * @brief   PX4 vehicle interface built on MAVSDK.
- * @version 0.1
- * @date    2026-10-31
- * @details Wraps the MAVSDK connection and the Action and Telemetry plugins so
- *          the mission layer never calls MAVSDK directly.
+ * @file vehicle.hpp
+ * @brief PX4 vehicle interface built on MAVSDK.
  */
 
+#pragma once
 
-#pragma once 
-
-
+#include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
+
 #include <mavsdk/mavsdk.hpp>
 #include <mavsdk/plugins/action/action.hpp>
 #include <mavsdk/plugins/telemetry/telemetry.hpp>
-#include <system.hpp>
-#include <memory>
+
+/**
+ * Aircraft position relative to PX4's local origin.
+ * All coordinates are in metres using North-East-Down axes.
+ */
+struct LocalPosition
+{
+    float north_m{};
+    float east_m{};
+    float down_m{};
+};
 
 class Vehicle
 {
     public:
+        /**
+         * Construction initializes the connection infrastructure.
+         * Destruction removes the position subscription.
+         */
         Vehicle();
-
+        ~Vehicle();
 
         /**
-         * @brief Opens a MAVLink connection and waits for an autopilot.
-         *
-         * @param[in] url MAVSDK connection URL, such as
-         *                "udpin://0.0.0.0:14540" for PX4 SITL.
-         *
-         * @retval true The connection opened and an autopilot was discovered.
-         * @retval false Connection opening, autopilot discovery, or telemetry
-         *               configuration failed.
+         * @brief Opens a connection, discovers an autopilot,
+         *        and configures telemetry.
+         * @param[in] url MAVSDK connection URL.
+         * @return true if setup succeeded; false otherwise.
          */
         bool connect(const std::string& url);
 
+        /**
+         * @brief Returns a copy of the latest received local position.
+         * @return Empty until the first update arrives.
+         * @note Presence does not establish freshness or estimator validity.
+         */
+        std::optional<LocalPosition> local_position() const;
 
     private:
-
         /**
-         * @brief Configures telemetry updates needed by the mission.
+         * @brief Requests the update rate and registers the callback.
          * @pre telemetry_ has been constructed.
          * @return true if configuration succeeded; false otherwise.
          */
-            bool configure_telemetry();
+        bool configure_telemetry();
 
+        /**
+         * Storage shared between the callback and position accessor.
+         * The mutex protects the optional sample during reads and writes.
+         */
+        struct PositionState
+        {
+            std::mutex mutex;
+            std::optional<LocalPosition> latest;
+        };
 
-
-        mavsdk::Mavsdk mavsdk_ 
-        { 
-            mavsdk::Mavsdk::Configuration 
+        /**
+         * MAVSDK communication resources.
+         * system_ retains the discovered aircraft representation.
+         * action_ sends requests; telemetry_ receives aircraft state.
+         * Declaration order keeps mavsdk_ alive until its plugins and
+         * System pointer have been destroyed.
+         */
+        mavsdk::Mavsdk mavsdk_
+        {
+            mavsdk::Mavsdk::Configuration
             {
                 mavsdk::ComponentType::CompanionComputer
             }
         };
 
-        std::shared_ptr<mavsdk::System> system_;        /* Shared pointer to the discovered System */
+        std::shared_ptr<mavsdk::System> system_;
         std::unique_ptr<mavsdk::Action> action_;
-        std::unique_ptr<mavsdk::Telemetry> telemetry_;  /* Owns the plugin used to read this aircraft's telemetry*/
+        std::unique_ptr<mavsdk::Telemetry> telemetry_;
 
-                            
+        /**
+         * Subscription management and shared position storage.
+         * The handle identifies the registration used during cleanup.
+         * The callback shares ownership of position_state_ so its data
+         * remains alive while the callback uses it.
+         */
+        std::optional<mavsdk::Telemetry::PositionVelocityNedHandle> position_subscription_;
+
+        std::shared_ptr<PositionState> position_state_
+        {
+            std::make_shared<PositionState>()
+        };
 };
-

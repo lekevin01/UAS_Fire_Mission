@@ -1,27 +1,71 @@
 /**
- * @file    vehicle.cpp
- * @brief   PX4 vehicle interface built on MAVSDK.
- * @version 0.1
- * @date    2026-10-31
+ * @file vehicle.cpp
+ * @brief Implements the PX4 vehicle interface.
  */
 
-
 #include "vehicle/vehicle.hpp"
- 
+
 #include <iostream>
-
-
 
 Vehicle::Vehicle()
 {
-    // Constructor Nothing to do here.
 }
 
+Vehicle::~Vehicle()
+{
+    /*
+     * Setup may have failed before registration. Unsubscribe only when
+     * both the Telemetry plugin and a stored handle are available.
+     */
+    if (telemetry_ && position_subscription_.has_value())
+    {
+        telemetry_->unsubscribe_position_velocity_ned(
+            position_subscription_.value());
+    }
+}
 
+bool Vehicle::connect(const std::string& url)
+{
+    /*
+     * Opening the communication connection and discovering the aircraft
+     * are separate steps. Plugins are created after discovery succeeds.
+     */
+    mavsdk::ConnectionResult connection_result =
+        mavsdk_.add_any_connection(url);
+
+    if (connection_result != mavsdk::ConnectionResult::Success)
+    {
+        std::cerr << "Connection failed: "
+                  << connection_result << '\n';
+        return false;
+    }
+
+    auto system = mavsdk_.first_autopilot(3.0);
+
+    if (!system)
+    {
+        std::cerr << "Timed out waiting for system\n";
+        return false;
+    }
+
+    system_ = system.value();
+    action_ = std::make_unique<mavsdk::Action>(system_);
+    telemetry_ = std::make_unique<mavsdk::Telemetry>(system_);
+
+    if (!configure_telemetry())
+    {
+        return false;
+    }
+
+    return true;
+}
 
 bool Vehicle::configure_telemetry()
 {
-    // Request local position and velocity updates at 1 Hz.
+    /*
+     * Request local position and velocity updates at 1 Hz.
+     * A successful rate request does not establish estimator validity.
+     */
     mavsdk::Telemetry::Result rate_result =
         telemetry_->set_rate_position_velocity_ned(1.0);
 
@@ -32,61 +76,39 @@ bool Vehicle::configure_telemetry()
         return false;
     }
 
+    /*
+     * Capture shared storage rather than Vehicle itself.
+     * Each callback converts the received position and replaces the
+     * stored sample while holding the mutex. The lock is released
+     * automatically when the callback body ends.
+     */
+    auto state = position_state_;
 
-    // Define how to display each received local position update.
-    auto on_position = [](mavsdk::Telemetry::PositionVelocityNed update)
+    auto on_position = [state](mavsdk::Telemetry::PositionVelocityNed update)
     {
-        std::cout << "Local position [m]: "
-                  << "N=" << update.position.north_m
-                  << ", E=" << update.position.east_m
-                  << ", D=" << update.position.down_m
-                  << '\n';
+        LocalPosition position
+        {
+            update.position.north_m,
+            update.position.east_m,
+            update.position.down_m
+        };
+
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->latest = position;
     };
 
-    // Register the callback. MAVSDK calls it when updates arrive.
-    telemetry_->subscribe_position_velocity_ned(on_position);
-
+    position_subscription_ =
+        telemetry_->subscribe_position_velocity_ned(on_position);
 
     return true;
 }
 
-
-bool Vehicle::connect(const std::string& url)
+std::optional<LocalPosition> Vehicle::local_position() const
 {
-    // Opening the communication connection does not confirm that PX4 is present.
-    mavsdk::ConnectionResult connection_result =
-        mavsdk_.add_any_connection(url);
-
-    if (connection_result != mavsdk::ConnectionResult::Success)
-    {
-        std::cerr << "Connection failed: " << connection_result << '\n';
-        return false;
-    }
-
-    // Wait up to 3 seconds for an autopilot identified through MAVLink heartbeats.
-    auto system = mavsdk_.first_autopilot(3.0);
-
-    // An empty optional means discovery timed out; do not access its value.
-    if (!system)
-    {
-        std::cerr << "Timed out waiting for system\n";
-        return false;
-    }
-
-    // Retain the discovered aircraft for later Vehicle operations.
-    system_ = system.value();
-
-    // Associate both plugins with the discovered aircraft.
-    action_ = std::make_unique<mavsdk::Action>(system_);
-    telemetry_ = std::make_unique<mavsdk::Telemetry>(system_);
-
-    // Complete telemetry setup before reporting connection success.
-    if (!configure_telemetry())
-    {
-        return false;
-    }
-
-    return true;
+    /*
+     * Return a protected copy so the caller can examine the sample
+     * after the lock has been released.
+     */
+    std::lock_guard<std::mutex> lock(position_state_->mutex);
+    return position_state_->latest;
 }
-
-
