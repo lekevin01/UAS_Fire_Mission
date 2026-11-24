@@ -3,17 +3,22 @@
  * @brief The MAVSDK example's flight sequence, separated from SDK access.
  * Source reference:
  * https://github.com/mavlink/MAVSDK/blob/main/cpp/examples/takeoff_and_land/takeoff_and_land.cpp
+ * Offboard reference:
+ * https://github.com/mavlink/MAVSDK/blob/main/cpp/examples/offboard/offboard.cpp
+ * API: https://mavsdk.mavlink.io/main/en/cpp/api_reference/classmavsdk_1_1_offboard.html
  */
 
 #include "mission/mission.hpp"
 #include "vehicle/vehicle.hpp"
 
 #include <chrono>
+#include <cmath>
 #include <iostream>
 #include <thread>
 
 /* Same short names used in the official example. Durations are host seconds. */
 using std::chrono::seconds;
+using std::chrono::milliseconds;
 using std::chrono::steady_clock;
 using std::this_thread::sleep_for;
 
@@ -24,7 +29,7 @@ Mission::Mission(Vehicle& vehicle)
 
 bool Mission::run()
 {
-    std::cout << "Starting the SITL takeoff/hover/land lesson\n";
+    std::cout << "Starting the SITL takeoff/square/land test\n";
 
     if (!wait_until_ready())
     {
@@ -58,6 +63,17 @@ bool Mission::run()
 
     if (!hover())
     {
+        return false;
+    }
+
+    if (!fly_square())
+    {
+        /* Recover while still in our Offboard mode; respect other mode changes. */
+        if (vehicle_.is_connected() && vehicle_.is_offboard())
+        {
+            land_and_wait();
+        }
+        vehicle_.release_offboard();
         return false;
     }
 
@@ -171,10 +187,155 @@ bool Mission::hover()
     return true;
 }
 
+bool Mission::fly_square()
+{
+    auto position = vehicle_.local_position();
+    auto yaw = vehicle_.yaw_deg();
+    if (!vehicle_.is_connected() || !vehicle_.is_holding() || !position || !yaw)
+    {
+        std::cerr << "Need Hold mode, recent local position, and yaw before movement\n";
+        if (vehicle_.is_connected() && vehicle_.is_holding())
+        {
+            land_and_wait();
+        }
+        return false;
+    }
+
+    /*
+     * Keep the current height and heading. NED targets are absolute local
+     * coordinates, so add each offset to this captured hover position.
+     * This is a one-metre square in local North/East axes, not body axes.
+     */
+    const LocalPosition origin = position.value();
+    const LocalPosition targets[]
+    {
+        {origin.north_m + 1.0f, origin.east_m,        origin.down_m},
+        {origin.north_m + 1.0f, origin.east_m + 1.0f, origin.down_m},
+        {origin.north_m,        origin.east_m + 1.0f, origin.down_m},
+        {origin.north_m,        origin.east_m,        origin.down_m}
+    };
+
+    /*
+     * Seed the current position before starting Offboard. MAVSDK resends it.
+     * Three host seconds allow over one simulated second at your 0.5 speed.
+     */
+    if (!vehicle_.set_position_target(origin, yaw.value()))
+    {
+        land_and_wait();
+        return false;
+    }
+    sleep_for(seconds(3));
+    if (!vehicle_.is_connected() || !vehicle_.is_holding() || !vehicle_.local_position())
+    {
+        if (vehicle_.is_connected() && vehicle_.is_holding())
+        {
+            land_and_wait();
+        }
+        return false;
+    }
+    if (!vehicle_.start_offboard())
+    {
+        if (vehicle_.is_connected() && vehicle_.is_holding())
+        {
+            land_and_wait();
+        }
+        return false;
+    }
+
+    const auto start_deadline = steady_clock::now() + seconds(10);
+    while (vehicle_.is_connected() && vehicle_.is_holding()
+           && steady_clock::now() < start_deadline)
+    {
+        sleep_for(milliseconds(200));
+    }
+    if (!vehicle_.is_connected() || !vehicle_.is_offboard())
+    {
+        std::cerr << "Offboard mode was not confirmed\n";
+        return false;
+    }
+
+    int corner = 1;
+    for (const LocalPosition& target : targets)
+    {
+        std::cout << "Square target " << corner++ << ": N=" << target.north_m
+                  << ", E=" << target.east_m << ", D=" << target.down_m << '\n';
+        if (!vehicle_.is_offboard()
+            || !vehicle_.set_position_target(target, yaw.value())
+            || !wait_for_position(target, origin))
+        {
+            return false;
+        }
+    }
+
+    /* stop() requests Hold. Confirm the observed mode even if its ACK times out. */
+    if (!vehicle_.is_connected() || !vehicle_.is_offboard())
+    {
+        return false;
+    }
+    vehicle_.stop_offboard();
+    const auto stop_deadline = steady_clock::now() + seconds(10);
+    while (vehicle_.is_connected() && vehicle_.is_offboard()
+           && steady_clock::now() < stop_deadline)
+    {
+        sleep_for(milliseconds(200));
+    }
+    if (!vehicle_.is_connected() || !vehicle_.is_holding())
+    {
+        std::cerr << "Hold mode was not confirmed after the square\n";
+        return false;
+    }
+    vehicle_.release_offboard();
+    std::cout << "Square complete; returned to the starting hover position\n";
+    return true;
+}
+
+bool Mission::wait_for_position(const LocalPosition& target, const LocalPosition& origin)
+{
+    const auto deadline = steady_clock::now() + seconds(30);
+    int close_checks = 0;
+    while (steady_clock::now() < deadline)
+    {
+        if (!vehicle_.is_connected() || !vehicle_.is_offboard()
+            || !vehicle_.is_armed() || !vehicle_.is_in_air())
+        {
+            std::cerr << "Movement state changed; check PX4/QGroundControl\n";
+            return false;
+        }
+        auto position = vehicle_.local_position();
+        if (!position)
+        {
+            std::cerr << "Local position missing, invalid, or stale\n";
+            return false;
+        }
+
+        const auto& current = position.value();
+        if (std::hypot(current.north_m - origin.north_m,
+                       current.east_m - origin.east_m) > 3.0f
+            || std::abs(current.down_m - origin.down_m) > 0.75f)
+        {
+            std::cerr << "Exceeded the square test's software position limits\n";
+            return false;
+        }
+        const float error = std::hypot(current.north_m - target.north_m,
+                                       current.east_m - target.east_m,
+                                       current.down_m - target.down_m);
+        close_checks = error <= 0.15f ? close_checks + 1 : 0;
+        if (close_checks >= 5)
+        {
+            std::cout << "Reached square target\n";
+            return true;
+        }
+        sleep_for(milliseconds(200));
+    }
+    std::cerr << "Square target was not reached within 30 seconds\n";
+    return false;
+}
+
 bool Mission::land_and_wait()
 {
     if (!vehicle_.is_connected()
-        || (!vehicle_.is_holding() && !vehicle_.is_taking_off() && !vehicle_.is_landing()))
+        || (!vehicle_.is_holding() && !vehicle_.is_taking_off()
+            && !vehicle_.is_landing() && !vehicle_.is_offboard()))
     {
         std::cerr << "Connection/mode changed before landing; check PX4/QGroundControl\n";
         return false;
@@ -209,7 +370,8 @@ bool Mission::land_and_wait()
             std::cout << "Landed and disarmed. Mission finished.\n";
             return true;
         }
-        if (!vehicle_.is_landing() && !vehicle_.is_holding() && !vehicle_.is_taking_off())
+        if (!vehicle_.is_landing() && !vehicle_.is_holding()
+            && !vehicle_.is_taking_off() && !vehicle_.is_offboard())
         {
             std::cerr << "Flight mode changed during landing; leaving control with PX4/pilot\n";
             return false;

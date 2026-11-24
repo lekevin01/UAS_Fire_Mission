@@ -15,7 +15,7 @@ int main(int argc, char** argv)
 {
     /*
      * A URL alone keeps your original observation behavior.
-     * The optional --fly argument explicitly starts takeoff/hover/land.
+     * The optional --fly argument explicitly starts the takeoff/square/land test.
      * Validate the argument count before accessing argv entries.
      */
     if ((argc != 2 && argc != 3)

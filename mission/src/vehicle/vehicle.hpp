@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -12,6 +13,7 @@
 
 #include <mavsdk/mavsdk.hpp>
 #include <mavsdk/plugins/action/action.hpp>
+#include <mavsdk/plugins/offboard/offboard.hpp>
 #include <mavsdk/plugins/telemetry/telemetry.hpp>
 
 /**
@@ -45,8 +47,8 @@ class Vehicle
 
         /**
          * @brief Returns a copy of the latest received local position.
-         * @return Empty until the first update arrives.
-         * @note Presence does not establish freshness or estimator validity.
+         * @return Empty when missing, nonfinite, or older than three host seconds.
+         * @note Recent telemetry alone does not establish estimator accuracy.
          */
         std::optional<LocalPosition> local_position() const;
 
@@ -73,6 +75,8 @@ class Vehicle
         bool is_holding() const;
         bool is_taking_off() const;
         bool is_landing() const;
+        bool is_offboard() const;
+        std::optional<float> yaw_deg() const;
 
         /*
          * Each command checks MAVSDK's result and prints the reason on failure.
@@ -83,6 +87,12 @@ class Vehicle
         bool arm();
         bool takeoff();
         bool land();
+
+        /* Local NED targets use metres; yaw uses degrees. SDK resends the target. */
+        bool set_position_target(const LocalPosition& target, float yaw_deg);
+        bool start_offboard();
+        bool stop_offboard();
+        void release_offboard();
 
     private:
         /**
@@ -100,6 +110,7 @@ class Vehicle
         {
             std::mutex mutex;
             std::optional<LocalPosition> latest;
+            std::chrono::steady_clock::time_point received_at;
         };
 
         /**
@@ -120,6 +131,7 @@ class Vehicle
         std::shared_ptr<mavsdk::System> system_;
         std::unique_ptr<mavsdk::Action> action_;
         std::unique_ptr<mavsdk::Telemetry> telemetry_;
+        std::unique_ptr<mavsdk::Offboard> offboard_;
 
         /**
          * Subscription management and shared position storage.

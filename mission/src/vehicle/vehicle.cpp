@@ -7,6 +7,7 @@
 #include <mavsdk/system.hpp>
 
 #include <iostream>
+#include <cmath>
 
 Vehicle::Vehicle()
 {
@@ -59,6 +60,7 @@ bool Vehicle::connect(const std::string& url)
     system_ = system.value();
     action_ = std::make_unique<mavsdk::Action>(system_);
     telemetry_ = std::make_unique<mavsdk::Telemetry>(system_);
+    offboard_ = std::make_unique<mavsdk::Offboard>(system_);
 
     if (!configure_telemetry())
     {
@@ -114,6 +116,90 @@ bool Vehicle::is_landing() const
 {
     return telemetry_
         && telemetry_->flight_mode() == mavsdk::Telemetry::FlightMode::Land;
+}
+
+bool Vehicle::is_offboard() const
+{
+    return telemetry_
+        && telemetry_->flight_mode() == mavsdk::Telemetry::FlightMode::Offboard;
+}
+
+std::optional<float> Vehicle::yaw_deg() const
+{
+    if (!is_connected() || !telemetry_)
+    {
+        return std::nullopt;
+    }
+
+    const float yaw = telemetry_->attitude_euler().yaw_deg;
+    if (!std::isfinite(yaw))
+    {
+        return std::nullopt;
+    }
+    return yaw;
+}
+
+bool Vehicle::set_position_target(const LocalPosition& target, float yaw_deg)
+{
+    if (!is_connected() || !offboard_)
+    {
+        return false;
+    }
+    if (!std::isfinite(target.north_m) || !std::isfinite(target.east_m)
+        || !std::isfinite(target.down_m) || !std::isfinite(yaw_deg))
+    {
+        std::cerr << "Invalid local position target\n";
+        return false;
+    }
+
+    mavsdk::Offboard::PositionNedYaw setpoint
+    {
+        target.north_m, target.east_m, target.down_m, yaw_deg
+    };
+    mavsdk::Offboard::Result result = offboard_->set_position_ned(setpoint);
+    if (result != mavsdk::Offboard::Result::Success)
+    {
+        std::cerr << "Position target failed: " << result << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool Vehicle::start_offboard()
+{
+    if (!is_connected() || !offboard_)
+    {
+        return false;
+    }
+    mavsdk::Offboard::Result result = offboard_->start();
+    if (result != mavsdk::Offboard::Result::Success)
+    {
+        std::cerr << "Starting Offboard failed: " << result << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool Vehicle::stop_offboard()
+{
+    if (!is_connected() || !offboard_)
+    {
+        return false;
+    }
+    /* MAVSDK's stop() requests Hold mode. Call only while we still have Offboard. */
+    mavsdk::Offboard::Result result = offboard_->stop();
+    if (result != mavsdk::Offboard::Result::Success)
+    {
+        std::cerr << "Stopping Offboard failed: " << result << '\n';
+        return false;
+    }
+    return true;
+}
+
+void Vehicle::release_offboard()
+{
+    /* Release local setpoint sending without requesting another flight mode. */
+    offboard_.reset();
 }
 
 bool Vehicle::hold()
@@ -199,16 +285,23 @@ bool Vehicle::is_armable() const
 bool Vehicle::configure_telemetry()
 {
     /*
-     * Request local position and velocity updates at 1 Hz.
+     * Request local position/velocity and attitude updates at 5 Hz for this test.
      * A successful rate request does not establish estimator validity.
      */
     mavsdk::Telemetry::Result rate_result =
-        telemetry_->set_rate_position_velocity_ned(1.0);
+        telemetry_->set_rate_position_velocity_ned(5.0);
 
     if (rate_result != mavsdk::Telemetry::Result::Success)
     {
         std::cerr << "Setting local position update rate failed: "
                   << rate_result << '\n';
+        return false;
+    }
+
+    rate_result = telemetry_->set_rate_attitude_euler(5.0);
+    if (rate_result != mavsdk::Telemetry::Result::Success)
+    {
+        std::cerr << "Setting attitude update rate failed: " << rate_result << '\n';
         return false;
     }
 
@@ -230,7 +323,16 @@ bool Vehicle::configure_telemetry()
         };
 
         std::lock_guard<std::mutex> lock(state->mutex);
-        state->latest = position;
+        if (std::isfinite(position.north_m) && std::isfinite(position.east_m)
+            && std::isfinite(position.down_m))
+        {
+            state->latest = position;
+            state->received_at = std::chrono::steady_clock::now();
+        }
+        else
+        {
+            state->latest.reset();
+        }
     };
 
     position_subscription_ =
@@ -246,5 +348,11 @@ std::optional<LocalPosition> Vehicle::local_position() const
      * after the lock has been released.
      */
     std::lock_guard<std::mutex> lock(position_state_->mutex);
+    if (!position_state_->latest
+        || std::chrono::steady_clock::now() - position_state_->received_at
+            > std::chrono::seconds(3))
+    {
+        return std::nullopt;
+    }
     return position_state_->latest;
 }
