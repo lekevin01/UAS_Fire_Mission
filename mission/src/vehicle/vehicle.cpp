@@ -1,303 +1,250 @@
 /**
  * @file vehicle.cpp
- * @brief MAVSDK adapter. All aircraft-facing SDK calls stay in this layer.
+ * @brief Implements the PX4 vehicle interface.
  */
 
 #include "vehicle/vehicle.hpp"
-
 #include <mavsdk/system.hpp>
 
-#include <cmath>
-#include <sstream>
-
-namespace
-{
-    template<typename Result>
-    CommandResult describe(const std::string& operation, Result value, Result success)
-    {
-        std::ostringstream text;
-        text << operation << ": " << value;
-        return CommandResult{value == success, text.str()};
-    }
-
-    FlightMode project_mode(mavsdk::Telemetry::FlightMode mode)
-    {
-        switch (mode)
-        {
-            case mavsdk::Telemetry::FlightMode::Unknown: return FlightMode::Unknown;
-            case mavsdk::Telemetry::FlightMode::Offboard: return FlightMode::Offboard;
-            case mavsdk::Telemetry::FlightMode::Hold: return FlightMode::Hold;
-            case mavsdk::Telemetry::FlightMode::Land: return FlightMode::Land;
-            default: return FlightMode::Other;
-        }
-    }
-}
+#include <iostream>
 
 Vehicle::Vehicle()
 {
-    /* This affects SDK request timeouts, not PX4's onboard failsafe settings. */
-    mavsdk_.set_timeout_s(2.0);
 }
 
 Vehicle::~Vehicle()
 {
-    unsubscribe_telemetry();
-    release_offboard();
+    /*
+     * Setup may have failed before registration. Unsubscribe only when
+     * both the Telemetry plugin and a stored handle are available.
+     */
+    if (telemetry_ && position_subscription_.has_value())
+    {
+        telemetry_->unsubscribe_position_velocity_ned(
+            position_subscription_.value());
+    }
 }
 
-bool Vehicle::connect(const std::string& url, double timeout_s)
+bool Vehicle::connect(const std::string& url)
 {
-    if (connection_attempted_)
+    /* Create a fresh Vehicle for another connection attempt. */
+    if (system_ || telemetry_ || action_)
     {
-        last_error_ = "Use a new Vehicle for a new connection attempt.";
-        return false;
-    }
-    connection_attempted_ = true;
-    if (url.empty() || !std::isfinite(timeout_s) || timeout_s <= 0.0 || timeout_s > 120.0)
-    {
-        last_error_ = "Invalid connection URL or discovery timeout.";
+        std::cerr << "Vehicle is already set up\n";
         return false;
     }
 
-    const auto result = mavsdk_.add_any_connection(url);
-    if (result != mavsdk::ConnectionResult::Success)
+    /*
+     * Opening the communication connection and discovering the aircraft
+     * are separate steps. Plugins are created after discovery succeeds.
+     */
+    mavsdk::ConnectionResult connection_result =
+        mavsdk_.add_any_connection(url);
+
+    if (connection_result != mavsdk::ConnectionResult::Success)
     {
-        std::ostringstream text;
-        text << "Connection failed: " << result;
-        last_error_ = text.str();
+        std::cerr << "Connection failed: "
+                  << connection_result << '\n';
         return false;
     }
 
-    auto discovered = mavsdk_.first_autopilot(timeout_s);
-    if (!discovered)
+    auto system = mavsdk_.first_autopilot(3.0);
+
+    if (!system)
     {
-        last_error_ = "Timed out waiting for an autopilot heartbeat.";
+        std::cerr << "Timed out waiting for system\n";
         return false;
     }
-    system_ = discovered.value();
+
+    system_ = system.value();
     action_ = std::make_unique<mavsdk::Action>(system_);
     telemetry_ = std::make_unique<mavsdk::Telemetry>(system_);
-    offboard_ = std::make_unique<mavsdk::Offboard>(system_);
-    return configure_telemetry();
-}
 
-const std::string& Vehicle::last_error() const
-{
-    return last_error_;
+    if (!configure_telemetry())
+    {
+        return false;
+    }
+
+    return true;
 }
 
 bool Vehicle::is_connected() const
 {
-    return system_ && system_->is_connected();
-}
-
-VehicleState Vehicle::state() const
-{
-    VehicleState copy;
+    /*
+     * No System pointer exists until discovery succeeds.
+     * Once available, ask MAVSDK whether its heartbeat connection
+     * is still active.
+     */
+    if (!system_)
     {
-        std::lock_guard<std::mutex> lock(shared_state_->mutex);
-        copy = shared_state_->latest;
+        return false;
     }
-    copy.connected = is_connected();
-    return copy;
+
+    return system_->is_connected();
 }
 
-std::optional<LocalPosition> Vehicle::local_position() const
+bool Vehicle::health_all_ok() const
 {
-    return state().position;
+    return is_connected() && telemetry_ && telemetry_->health_all_ok();
+}
+
+bool Vehicle::is_armed() const
+{
+    return telemetry_ && telemetry_->armed();
+}
+
+bool Vehicle::is_in_air() const
+{
+    return telemetry_ && telemetry_->in_air();
+}
+
+bool Vehicle::is_holding() const
+{
+    return telemetry_
+        && telemetry_->flight_mode() == mavsdk::Telemetry::FlightMode::Hold;
+}
+
+bool Vehicle::is_taking_off() const
+{
+    return telemetry_
+        && telemetry_->flight_mode() == mavsdk::Telemetry::FlightMode::Takeoff;
+}
+
+bool Vehicle::is_landing() const
+{
+    return telemetry_
+        && telemetry_->flight_mode() == mavsdk::Telemetry::FlightMode::Land;
+}
+
+bool Vehicle::hold()
+{
+    if (!is_connected() || !action_)
+    {
+        return false;
+    }
+
+    mavsdk::Action::Result result = action_->hold();
+    if (result != mavsdk::Action::Result::Success)
+    {
+        std::cerr << "Hold request failed: " << result << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool Vehicle::arm()
+{
+    if (!is_connected() || !action_)
+    {
+        return false;
+    }
+
+    mavsdk::Action::Result result = action_->arm();
+    if (result != mavsdk::Action::Result::Success)
+    {
+        std::cerr << "Arming failed: " << result << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool Vehicle::takeoff()
+{
+    if (!is_connected() || !action_)
+    {
+        return false;
+    }
+
+    mavsdk::Action::Result result = action_->takeoff();
+    if (result != mavsdk::Action::Result::Success)
+    {
+        std::cerr << "Takeoff request failed: " << result << '\n';
+        return false;
+    }
+    return true;
+}
+
+bool Vehicle::land()
+{
+    if (!is_connected() || !action_)
+    {
+        return false;
+    }
+
+    mavsdk::Action::Result result = action_->land();
+    if (result != mavsdk::Action::Result::Success)
+    {
+        std::cerr << "Landing request failed: " << result << '\n';
+        return false;
+    }
+    return true;
 }
 
 bool Vehicle::is_armable() const
 {
-    const auto sample = state();
-    return sample.connected && sample.armable.value_or(false)
-        && SteadyClock::now() - sample.health_received_at <= std::chrono::seconds(3);
+    /*
+     * Require an active connection and a Telemetry plugin before
+     * reading PX4's reported health.
+     */
+    if (!is_connected() || !telemetry_)
+    {
+        return false;
+    }
+
+    mavsdk::Telemetry::Health health = telemetry_->health();
+
+    return health.is_armable;
 }
 
 bool Vehicle::configure_telemetry()
 {
-    auto storage = shared_state_;
-
     /*
-     * Receive short callbacks into independently timestamped storage.
-     * Invalid motion/attitude clears the corresponding optional immediately;
-     * it must not refresh an old, apparently valid sample.
+     * Request local position and velocity updates at 1 Hz.
+     * A successful rate request does not establish estimator validity.
      */
-    motion_subscription_ = telemetry_->subscribe_position_velocity_ned(
-        [storage](mavsdk::Telemetry::PositionVelocityNed update)
-        {
-            const LocalPosition position
-            {
-                update.position.north_m, update.position.east_m, update.position.down_m
-            };
-            const LocalVelocity velocity
-            {
-                update.velocity.north_m_s, update.velocity.east_m_s, update.velocity.down_m_s
-            };
-            const bool valid_position = std::isfinite(position.north_m)
-                && std::isfinite(position.east_m) && std::isfinite(position.down_m);
-            const bool valid_velocity = std::isfinite(velocity.north_m_s)
-                && std::isfinite(velocity.east_m_s) && std::isfinite(velocity.down_m_s);
-            std::lock_guard<std::mutex> lock(storage->mutex);
-            storage->latest.position = valid_position ? std::optional<LocalPosition>(position) : std::nullopt;
-            storage->latest.velocity = valid_velocity ? std::optional<LocalVelocity>(velocity) : std::nullopt;
-            storage->latest.motion_received_at = SteadyClock::now();
-        });
+    mavsdk::Telemetry::Result rate_result =
+        telemetry_->set_rate_position_velocity_ned(1.0);
 
-    attitude_subscription_ = telemetry_->subscribe_attitude_euler(
-        [storage](mavsdk::Telemetry::EulerAngle update)
-        {
-            std::lock_guard<std::mutex> lock(storage->mutex);
-            storage->latest.yaw_deg = std::isfinite(update.yaw_deg)
-                ? std::optional<float>(update.yaw_deg) : std::nullopt;
-            storage->latest.attitude_received_at = SteadyClock::now();
-        });
-
-    health_subscription_ = telemetry_->subscribe_health(
-        [storage](mavsdk::Telemetry::Health update)
-        {
-            std::lock_guard<std::mutex> lock(storage->mutex);
-            storage->latest.armable = update.is_armable;
-            storage->latest.local_position_ok = update.is_local_position_ok;
-            storage->latest.health_received_at = SteadyClock::now();
-        });
-
-    armed_subscription_ = telemetry_->subscribe_armed(
-        [storage](bool armed)
-        {
-            std::lock_guard<std::mutex> lock(storage->mutex);
-            storage->latest.armed = armed;
-            storage->latest.armed_received_at = SteadyClock::now();
-        });
-
-    in_air_subscription_ = telemetry_->subscribe_in_air(
-        [storage](bool in_air)
-        {
-            std::lock_guard<std::mutex> lock(storage->mutex);
-            storage->latest.in_air = in_air;
-            storage->latest.in_air_received_at = SteadyClock::now();
-        });
-
-    mode_subscription_ = telemetry_->subscribe_flight_mode(
-        [storage](mavsdk::Telemetry::FlightMode mode)
-        {
-            std::lock_guard<std::mutex> lock(storage->mutex);
-            storage->latest.flight_mode = project_mode(mode);
-            storage->latest.mode_received_at = SteadyClock::now();
-        });
-
-    const auto motion_rate = telemetry_->set_rate_position_velocity_ned(10.0);
-    const auto attitude_rate = telemetry_->set_rate_attitude_euler(10.0);
-    if (motion_rate != mavsdk::Telemetry::Result::Success
-        || attitude_rate != mavsdk::Telemetry::Result::Success)
+    if (rate_result != mavsdk::Telemetry::Result::Success)
     {
-        std::ostringstream text;
-        text << "Telemetry rates failed: motion=" << motion_rate << ", attitude=" << attitude_rate;
-        last_error_ = text.str();
-        unsubscribe_telemetry();
+        std::cerr << "Setting local position update rate failed: "
+                  << rate_result << '\n';
         return false;
     }
-    last_error_.clear();
+
+    /*
+     * Capture shared storage rather than Vehicle itself.
+     * Each callback converts the received position and replaces the
+     * stored sample while holding the mutex. The lock is released
+     * automatically when the callback body ends.
+     */
+    auto state = position_state_;
+
+    auto on_position = [state](mavsdk::Telemetry::PositionVelocityNed update)
+    {
+        LocalPosition position
+        {
+            update.position.north_m,
+            update.position.east_m,
+            update.position.down_m
+        };
+
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->latest = position;
+    };
+
+    position_subscription_ =
+        telemetry_->subscribe_position_velocity_ned(on_position);
+
     return true;
 }
 
-void Vehicle::unsubscribe_telemetry()
+std::optional<LocalPosition> Vehicle::local_position() const
 {
-    if (!telemetry_)
-    {
-        return;
-    }
-    if (motion_subscription_)
-    {
-        telemetry_->unsubscribe_position_velocity_ned(*motion_subscription_);
-    }
-    if (attitude_subscription_)
-    {
-        telemetry_->unsubscribe_attitude_euler(*attitude_subscription_);
-    }
-    if (health_subscription_)
-    {
-        telemetry_->unsubscribe_health(*health_subscription_);
-    }
-    if (armed_subscription_)
-    {
-        telemetry_->unsubscribe_armed(*armed_subscription_);
-    }
-    if (in_air_subscription_)
-    {
-        telemetry_->unsubscribe_in_air(*in_air_subscription_);
-    }
-    if (mode_subscription_)
-    {
-        telemetry_->unsubscribe_flight_mode(*mode_subscription_);
-    }
-    motion_subscription_.reset();
-    attitude_subscription_.reset();
-    health_subscription_.reset();
-    armed_subscription_.reset();
-    in_air_subscription_.reset();
-    mode_subscription_.reset();
-}
-
-CommandResult Vehicle::set_local_target(const LocalTarget& target)
-{
-    if (!is_connected())
-    {
-        return CommandResult{false, "Aircraft disconnected."};
-    }
-    const auto& p = target.position;
-    if (!std::isfinite(p.north_m) || !std::isfinite(p.east_m)
-        || !std::isfinite(p.down_m) || !std::isfinite(target.yaw_deg))
-    {
-        return CommandResult{false, "Nonfinite target rejected."};
-    }
-    if (!offboard_)
-    {
-        offboard_ = std::make_unique<mavsdk::Offboard>(system_);
-    }
-    return describe("Local target", offboard_->set_position_ned(
-        mavsdk::Offboard::PositionNedYaw{p.north_m, p.east_m, p.down_m, target.yaw_deg}),
-        mavsdk::Offboard::Result::Success);
-}
-
-CommandResult Vehicle::start_offboard()
-{
-    if (!is_connected() || !offboard_)
-    {
-        return CommandResult{false, "Offboard is unavailable."};
-    }
-    return describe("Start Offboard", offboard_->start(), mavsdk::Offboard::Result::Success);
-}
-
-CommandResult Vehicle::stop_offboard()
-{
-    if (!is_connected() || !offboard_)
-    {
-        return CommandResult{false, "Offboard is unavailable."};
-    }
-    return describe("Stop Offboard / request Hold", offboard_->stop(), mavsdk::Offboard::Result::Success);
-}
-
-CommandResult Vehicle::arm()
-{
-    if (!is_connected() || !action_)
-    {
-        return CommandResult{false, "Action is unavailable."};
-    }
-    return describe("Arm", action_->arm(), mavsdk::Action::Result::Success);
-}
-
-CommandResult Vehicle::land()
-{
-    if (!is_connected() || !action_)
-    {
-        return CommandResult{false, "Action is unavailable."};
-    }
-    return describe("Land", action_->land(), mavsdk::Action::Result::Success);
-}
-
-void Vehicle::release_offboard()
-{
-    /* Unlike Offboard::stop(), local destruction requests no replacement mode. */
-    offboard_.reset();
+    /*
+     * Return a protected copy so the caller can examine the sample
+     * after the lock has been released.
+     */
+    std::lock_guard<std::mutex> lock(position_state_->mutex);
+    return position_state_->latest;
 }

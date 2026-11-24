@@ -1,72 +1,114 @@
 /**
  * @file vehicle.hpp
- * @brief Owns MAVSDK and translates it into the project vehicle interface.
+ * @brief PX4 vehicle interface built on MAVSDK.
  */
 
 #pragma once
 
-#include "vehicle/vehicle_interface.hpp"
-
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 
 #include <mavsdk/mavsdk.hpp>
 #include <mavsdk/plugins/action/action.hpp>
-#include <mavsdk/plugins/offboard/offboard.hpp>
 #include <mavsdk/plugins/telemetry/telemetry.hpp>
 
-class Vehicle final : public VehicleInterface
+/**
+ * Aircraft position relative to PX4's local origin.
+ * All coordinates are in metres using North-East-Down axes.
+ */
+struct LocalPosition
+{
+    float north_m{};
+    float east_m{};
+    float down_m{};
+};
+
+class Vehicle
 {
     public:
+        /**
+         * Construction initializes the connection infrastructure.
+         * Destruction removes the position subscription.
+         */
         Vehicle();
-        ~Vehicle() override;
+        ~Vehicle();
 
         /**
-         * @brief Opens one MAVLink connection and registers telemetry.
-         * @param[in] url MAVSDK connection URL, e.g. udpin://0.0.0.0:14540.
-         * @param[in] timeout_s Discovery timeout in host seconds.
-         * @note Make one connection attempt per Vehicle instance.
+         * @brief Opens a connection, discovers an autopilot,
+         *        and configures telemetry.
+         * @param[in] url MAVSDK connection URL.
+         * @return true if setup succeeded; false otherwise.
          */
-        bool connect(const std::string& url, double timeout_s = 10.0);
-        const std::string& last_error() const;
+        bool connect(const std::string& url);
 
         /**
-         * Read-only project state. A snapshot is a protected copy; its individual
-         * streams were received at different times. Mission code checks their age.
-         * local_position() and is_armable() preserve the previous teaching API.
+         * @brief Returns a copy of the latest received local position.
+         * @return Empty until the first update arrives.
+         * @note Presence does not establish freshness or estimator validity.
          */
-        VehicleState state() const override;
         std::optional<LocalPosition> local_position() const;
+
+        /**
+         * @brief Checks whether the discovered aircraft is currently connected.
+         * @return false before discovery or after the connection times out.
+         */
         bool is_connected() const;
+
+        /**
+         * @brief Checks PX4's reported arming readiness.
+         * @return false if disconnected, telemetry is unavailable,
+         *         or PX4 does not report the aircraft as armable.
+         */
         bool is_armable() const;
 
-        /**
-         * Command results describe request acceptance, not arrival/completion.
-         * Only the mission thread calls these methods. No force-arm or airborne
-         * disarm is provided. Flight mode changes remain observable in state().
+        /*
+         * These read the Telemetry plugin's latest cached values, as in the
+         * MAVSDK example. Connection checks belong in the mission's wait loops.
          */
-        CommandResult set_local_target(const LocalTarget& target) override;
-        CommandResult start_offboard() override;
-        CommandResult stop_offboard() override;
-        CommandResult arm() override;
-        CommandResult land() override;
-        void release_offboard() override;
+        bool health_all_ok() const;
+        bool is_armed() const;
+        bool is_in_air() const;
+        bool is_holding() const;
+        bool is_taking_off() const;
+        bool is_landing() const;
+
+        /*
+         * Each command checks MAVSDK's result and prints the reason on failure.
+         * Success means request accepted; the mission observes completion.
+         * takeoff() uses PX4's configured takeoff altitude.
+         */
+        bool hold();
+        bool arm();
+        bool takeoff();
+        bool land();
 
     private:
+        /**
+         * @brief Requests the update rate and registers the callback.
+         * @pre telemetry_ has been constructed.
+         * @return true if configuration succeeded; false otherwise.
+         */
         bool configure_telemetry();
-        void unsubscribe_telemetry();
 
         /**
-         * Callbacks capture shared storage instead of this. A queued callback
-         * may finish after unsubscription without accessing a destroyed Vehicle.
+         * Storage shared between the callback and position accessor.
+         * The mutex protects the optional sample during reads and writes.
          */
-        struct SharedState
+        struct PositionState
         {
             std::mutex mutex;
-            VehicleState latest;
+            std::optional<LocalPosition> latest;
         };
 
-        /** Plugins/System are destroyed before their owning MAVSDK instance. */
+        /**
+         * MAVSDK communication resources.
+         * system_ retains the discovered aircraft representation.
+         * action_ sends requests; telemetry_ receives aircraft state.
+         * Declaration order keeps mavsdk_ alive until its plugins and
+         * System pointer have been destroyed.
+         */
         mavsdk::Mavsdk mavsdk_
         {
             mavsdk::Mavsdk::Configuration
@@ -78,17 +120,17 @@ class Vehicle final : public VehicleInterface
         std::shared_ptr<mavsdk::System> system_;
         std::unique_ptr<mavsdk::Action> action_;
         std::unique_ptr<mavsdk::Telemetry> telemetry_;
-        std::unique_ptr<mavsdk::Offboard> offboard_;
 
-        /** One independently removable registration per telemetry stream. */
-        std::optional<mavsdk::Telemetry::PositionVelocityNedHandle> motion_subscription_;
-        std::optional<mavsdk::Telemetry::AttitudeEulerHandle> attitude_subscription_;
-        std::optional<mavsdk::Telemetry::HealthHandle> health_subscription_;
-        std::optional<mavsdk::Telemetry::ArmedHandle> armed_subscription_;
-        std::optional<mavsdk::Telemetry::InAirHandle> in_air_subscription_;
-        std::optional<mavsdk::Telemetry::FlightModeHandle> mode_subscription_;
+        /**
+         * Subscription management and shared position storage.
+         * The handle identifies the registration used during cleanup.
+         * The callback shares ownership of position_state_ so its data
+         * remains alive while the callback uses it.
+         */
+        std::optional<mavsdk::Telemetry::PositionVelocityNedHandle> position_subscription_;
 
-        std::shared_ptr<SharedState> shared_state_{std::make_shared<SharedState>()};
-        bool connection_attempted_{};
-        std::string last_error_;
+        std::shared_ptr<PositionState> position_state_
+        {
+            std::make_shared<PositionState>()
+        };
 };

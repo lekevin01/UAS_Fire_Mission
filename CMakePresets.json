@@ -6,30 +6,15 @@
             "generator": "Unix Makefiles",
             "binaryDir": "${sourceDir}/build",
             "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug",
-                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-                "UAS_BUILD_APP": "ON",
-                "UAS_BUILD_TESTS": "ON"
-            }
-        },
-        {
-            "name": "logic-tests",
-            "generator": "Unix Makefiles",
-            "binaryDir": "${sourceDir}/build-logic",
-            "cacheVariables": {
-                "CMAKE_BUILD_TYPE": "Debug",
-                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
-                "UAS_BUILD_APP": "OFF",
-                "UAS_BUILD_TESTS": "ON"
+                "CMAKE_BUILD_TYPE": "Debug"
             }
         }
     ],
     "buildPresets": [
-        {"name": "default", "configurePreset": "default", "jobs": 2},
-        {"name": "logic-tests", "configurePreset": "logic-tests", "jobs": 2}
-    ],
-    "testPresets": [
-        {"name": "default", "configurePreset": "default", "output": {"outputOnFailure": true}},
-        {"name": "logic-tests", "configurePreset": "logic-tests", "output": {"outputOnFailure": true}}
+        {
+            "name": "default",
+            "configurePreset": "default",
+            "jobs": 2
+        }
     ]
 }
