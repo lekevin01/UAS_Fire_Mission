@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+    <name>uas_fire_mission</name>
+    <version>0.1.0</version>
+    <description>ROS 2 flight software for the fire reconnaissance UAS.</description>
+    <!-- Replace this placeholder with the project maintainer's email. -->
+    <maintainer email="user@todo.todo">Kevin Le</maintainer>
+    <license>See repository LICENSE</license>
+
+    <buildtool_depend>ament_cmake</buildtool_depend>
+    <depend>rclcpp</depend>
+    <depend>px4_msgs</depend>
+
+    <export>
+        <build_type>ament_cmake</build_type>
+    </export>
+</package>
