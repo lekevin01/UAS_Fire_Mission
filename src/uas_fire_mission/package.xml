@@ -1,4 +1,10 @@
 <?xml version="1.0"?>
+<!--
+    File: package.xml
+    Purpose: Declare the ROS package's identity, maintainer, and dependencies.
+    Colcon reads this manifest to determine package build order.
+    Reference: https://docs.ros.org/en/jazzy/Tutorials/Beginner-Client-Libraries/Creating-Your-First-ROS2-Package.html
+-->
 <package format="3">
     <name>uas_fire_mission</name>
     <version>0.1.0</version>
@@ -7,6 +13,7 @@
     <maintainer email="user@todo.todo">Kevin Le</maintainer>
     <license>See repository LICENSE</license>
 
+    <!-- ROS build support, followed by libraries needed to build and run the node. -->
     <buildtool_depend>ament_cmake</buildtool_depend>
     <depend>rclcpp</depend>
     <depend>px4_msgs</depend>
