@@ -3,3 +3,5 @@
 /log/
 /.cache/
 /compile_commands.json
+/src/Micro-XRCE-DDS-Agent/
+/src/px4_msgs/
