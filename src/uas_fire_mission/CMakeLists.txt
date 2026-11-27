@@ -1,5 +1,5 @@
 # File: CMakeLists.txt
-# Purpose: Build main.cpp and vehicle.cpp into the mission executable.
+# Purpose: Build the entry point, flight sequence, and PX4 interface into mission.
 # Reference: https://docs.ros.org/en/jazzy/Tutorials/Beginner-Client-Libraries/Writing-A-Simple-Cpp-Publisher-And-Subscriber.html
 
 cmake_minimum_required(VERSION 3.8)
@@ -13,9 +13,10 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(px4_msgs REQUIRED)
 
-# Both source files form one executable: ros2 run uas_fire_mission mission.
+# These source files form one executable: ros2 run uas_fire_mission mission.
 add_executable(mission
     src/main.cpp
+    src/mission.cpp
     src/vehicle.cpp
 )
 

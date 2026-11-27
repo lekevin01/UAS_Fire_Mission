@@ -1,34 +1,74 @@
 /**
  * @file vehicle.hpp
- * @brief Declares the Vehicle node, its callback, and its subscription member.
+ * @brief Declares PX4 telemetry access and flight-command functions.
  *
- * The header describes the class; vehicle.cpp implements its behavior.
- * @see https://docs.ros.org/en/jazzy/Tutorials/Beginner-Client-Libraries/Writing-A-Simple-Cpp-Publisher-And-Subscriber.html#write-the-subscriber-node
+ * Vehicle handles ROS topics. Mission decides when to request flight actions.
+ * @see https://docs.px4.io/main/en/ros2/offboard_control
  */
 
 #pragma once
 
+#include <chrono>
+#include <cstdint>
+#include <string>
+
+#include <px4_msgs/msg/offboard_control_mode.hpp>
+#include <px4_msgs/msg/trajectory_setpoint.hpp>
+#include <px4_msgs/msg/vehicle_command.hpp>
+#include <px4_msgs/msg/vehicle_land_detected.hpp>
 #include <px4_msgs/msg/vehicle_local_position.hpp>
+#include <px4_msgs/msg/vehicle_status.hpp>
 #include <rclcpp/rclcpp.hpp>
 
-/**
- * @brief A ROS 2 node that receives PX4's local position estimate.
- * Inheriting Node provides create_subscription(), get_logger(), and get_clock().
- */
+/** @brief Connects the mission to PX4 through ROS 2 publishers and subscribers. */
 class Vehicle : public rclcpp::Node
 {
     public:
-        /** @brief Creates the node and registers its position subscription. */
         Vehicle();
 
-    private:
-        /**
-         * @brief Checks and prints one position estimate received by the callback.
-         * @param position PX4 message: x is North, y East, and z Down, in metres.
-         */
-        void handle_position(const px4_msgs::msg::VehicleLocalPosition& position);
+        /** @brief Require recent aircraft-status and landing-detector updates. */
+        bool flight_state_fresh() const;
+        /** @brief Require a recent, valid, finite local position and heading. */
+        bool position_ready() const;
+        /** @brief Explain the first missing, stale, or invalid telemetry input. */
+        std::string readiness_problem() const;
 
-        /* Keep the subscription object alive so incoming messages reach the callback. */
-        rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr
-            position_subscription_;
+        /* Report the state received from PX4's status and landing-detector messages. */
+        bool armed() const;
+        bool landed() const;
+        bool offboard() const;
+        bool landing() const;
+        bool preflight_ok() const;
+        bool failsafe() const;
+        const px4_msgs::msg::VehicleLocalPosition& position() const;
+
+        /** @brief Publish the Offboard heartbeat and a NED position target. */
+        void hold_position(float north, float east, float down, float yaw);
+        void request_offboard();
+        void arm();
+        void land();
+
+    private:
+        using Clock = std::chrono::steady_clock;
+
+        void handle_position(const px4_msgs::msg::VehicleLocalPosition& position);
+        void send_command(std::uint32_t command, float param1 = 0.0F, float param2 = 0.0F);
+
+        /* Single-threaded spin processes these callbacks and the mission timer. */
+        px4_msgs::msg::VehicleLocalPosition position_{};
+        px4_msgs::msg::VehicleStatus status_{};
+        px4_msgs::msg::VehicleLandDetected land_state_{};
+        Clock::time_point position_received_{};
+        Clock::time_point status_received_{};
+        Clock::time_point land_received_{};
+
+        /* Owning these subscription objects keeps the callbacks registered. */
+        rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr position_subscription_;
+        rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr status_subscription_;
+        rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr land_subscription_;
+
+        /* Publishers carry requests to PX4; PX4 still controls the motors. */
+        rclcpp::Publisher<px4_msgs::msg::OffboardControlMode>::SharedPtr control_publisher_;
+        rclcpp::Publisher<px4_msgs::msg::TrajectorySetpoint>::SharedPtr position_publisher_;
+        rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr command_publisher_;
 };
