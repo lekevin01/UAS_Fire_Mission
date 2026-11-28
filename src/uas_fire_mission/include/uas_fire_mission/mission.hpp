@@ -43,6 +43,12 @@ class Mission
             Clock::time_point now = Clock::now());
         /** @brief Check feedback and advance one step; main calls this every 100 ms. */
         void update(Clock::time_point now);
+        /**
+         * @brief Pause waypoint flight at the current horizontal position, or resume its waypoint.
+         * Rejects requests outside healthy, armed Offboard waypoint flight. Altitude stays fixed.
+         * Repeated requests are harmless; a pause expires after 30 wall seconds.
+         */
+        bool set_paused(bool paused, Clock::time_point now = Clock::now());
         /** @brief True after either successful completion or a failure. */
         bool finished() const;
         bool succeeded() const;
@@ -59,6 +65,7 @@ class Mission
             Hover,
             Travel,
             HoldWaypoint,
+            Paused,
             Landing,
             Done,
             Failed

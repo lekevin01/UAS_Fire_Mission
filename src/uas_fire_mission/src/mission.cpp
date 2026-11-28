@@ -1,6 +1,6 @@
 /**
  * @file mission.cpp
- * @brief Validates and executes hover, North-return, square, or search-grid flights in SITL.
+ * @brief Executes local SITL routes with waypoint pause/resume and confirmed landing.
  *
  * The timer keeps Offboard messages flowing while telemetry confirms progress.
  * Durations use wall-clock time, including when PX4 runs at half speed.
@@ -160,7 +160,7 @@ void Mission::update(Clock::time_point now)
 
     const bool control_confirmed = phase_ == Phase::Arming ||
         phase_ == Phase::Takeoff || phase_ == Phase::Hover ||
-        phase_ == Phase::Travel || phase_ == Phase::HoldWaypoint;
+        phase_ == Phase::Travel || phase_ == Phase::HoldWaypoint || phase_ == Phase::Paused;
     if (control_confirmed && !vehicle_.offboard())
     {
         fail("PX4 left Offboard mode. External control stopped without overriding the new mode.");
@@ -196,11 +196,45 @@ void Mission::update(Clock::time_point now)
         case Phase::Hover:
         case Phase::Travel:
         case Phase::HoldWaypoint:
+        case Phase::Paused:
             fly(now, elapsed);
             break;
         default:
             break;
     }
+}
+
+bool Mission::set_paused(bool paused, Clock::time_point now)
+{
+    /* Only interrupt horizontal waypoint flight, never takeoff or landing. */
+    if (phase_ != Phase::Travel && phase_ != Phase::HoldWaypoint && phase_ != Phase::Paused)
+    {
+        return false;
+    }
+    if (!vehicle_.flight_state_fresh() || !vehicle_.position_ready() || vehicle_.failsafe() ||
+        !vehicle_.armed() || !vehicle_.offboard() || frame_changed())
+    {
+        return false;
+    }
+    if (phase_ == Phase::Paused && now - phase_started_ >= std::chrono::seconds(30))
+    {
+        return false; /* Do not let a late service request bypass the pause timeout. */
+    }
+
+    if (paused && phase_ != Phase::Paused)
+    {
+        /* Hold the measured horizontal position while retaining route altitude and heading. */
+        const auto& position = vehicle_.position();
+        target_north_ = position.x;
+        target_east_ = position.y;
+        enter(Phase::Paused, now, "Route paused. Holding position; resume within 30 seconds.");
+    }
+    else if (!paused && phase_ == Phase::Paused)
+    {
+        /* Keep the waypoint index. Approach it again and restart its normal hold. */
+        select_waypoint(now);
+    }
+    return true;
 }
 
 void Mission::wait_for_vehicle(Clock::time_point now, double elapsed)
@@ -306,6 +340,15 @@ void Mission::fly(Clock::time_point now, double elapsed)
         ground_down_ - position.z > 2.0F)
     {
         begin_landing(now, true);
+        return;
+    }
+    if (phase_ == Phase::Paused)
+    {
+        if (elapsed >= 30.0)
+        {
+            RCLCPP_WARN(vehicle_.get_logger(), "Pause timed out. Requesting recovery landing.");
+            begin_landing(now, true);
+        }
         return;
     }
     if (phase_ == Phase::Takeoff)

@@ -1,9 +1,10 @@
 /**
  * @file main.cpp
- * @brief Loads mission settings and starts telemetry or a complete SITL flight sequence.
+ * @brief Loads settings, serves pause/resume requests, and runs the SITL mission timer.
  *
- * main wires the timer to Mission; Vehicle handles the PX4 topics.
+ * main connects the timer and operator service to Mission; Vehicle handles PX4 topics.
  * @see https://docs.ros.org/en/jazzy/Tutorials/Beginner-Client-Libraries/Using-Parameters-In-A-Class-CPP.html
+ * @see https://docs.ros.org/en/jazzy/Tutorials/Beginner-Client-Libraries/Writing-A-Simple-Cpp-Service-And-Client.html
  */
 
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <string>
 
 #include <rclcpp/rclcpp.hpp>
+#include <std_srvs/srv/set_bool.hpp>
 
 #include "uas_fire_mission/mission.hpp"
 #include "uas_fire_mission/vehicle.hpp"
@@ -78,6 +80,29 @@ int main(int argc, char* argv[])
             rclcpp::shutdown();
             return 1;
         }
+
+        /* A standard ROS service requests a state change; Mission validates and executes it. */
+        auto pause_service = vehicle->create_service<std_srvs::srv::SetBool>(
+            "mission/pause",
+            [&mission](const std::shared_ptr<std_srvs::srv::SetBool::Request> request,
+                std::shared_ptr<std_srvs::srv::SetBool::Response> response)
+            {
+                response->success = mission.set_paused(request->data);
+                if (!response->success)
+                {
+                    response->message = "Rejected: requires healthy armed Offboard waypoint flight "
+                        "and a pause shorter than 30 seconds.";
+                }
+                else
+                {
+                    response->message = request->data ?
+                        "Pause accepted; holding position at the route altitude." :
+                        "Resume accepted; continuing toward the current waypoint.";
+                }
+            });
+        RCLCPP_INFO(vehicle->get_logger(),
+            "Service /mission/pause: true pauses waypoint flight, false resumes. Pause limit: 30 s.");
+
         auto timer = vehicle->create_wall_timer(std::chrono::milliseconds(100), [&mission]()
         {
             mission.update(Mission::Clock::now());
