@@ -1,0 +1,24 @@
+# File: search.yaml
+# Mission settings in metres and wall-clock seconds. Edit here, then rebuild.
+# The node is named vehicle. Flight is enabled separately by the launch argument.
+# Reference: https://docs.ros.org/en/jazzy/Tutorials/Intermediate/Launch/Using-ROS2-Launch-For-Large-Projects.html
+vehicle:
+  ros__parameters:
+    route: search
+    altitude_m: 1.25
+    search_length_m: 4.5
+    search_width_m: 3.25
+    lane_spacing_m: 0.75
+    max_radius_m: 6.0
+    # SITL aircraft-centre limits relative to takeoff, not measured walls.
+    # The route must fit an additional 0.25 m inside these bounds.
+    room_x_min_m: -0.75
+    room_x_max_m: 5.25
+    room_y_min_m: -0.75
+    room_y_max_m: 4.0
+    # 0: room X is local North and room Y is local East. 90: X is East.
+    room_yaw_deg: 0.0
+    max_height_m: 2.0
+    leg_m: 3.75
+    hover_s: 5.0
+    waypoint_hold_s: 2.0

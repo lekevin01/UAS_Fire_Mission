@@ -15,10 +15,26 @@
 
 namespace
 {
+    constexpr std::uint16_t companion_component_id{191};
+
     /* PX4 version zero has no suffix; later versions use names such as _v1. */
     std::string topic_name(const std::string& base, std::uint32_t version)
     {
         return version == 0 ? base : base + "_v" + std::to_string(version);
+    }
+
+    /* Meanings come from VehicleCommandAck, which follows MAVLink COMMAND_ACK. */
+    const char* command_result_text(std::uint8_t result)
+    {
+        using Ack = px4_msgs::msg::VehicleCommandAck;
+        switch (result)
+        {
+            case Ack::VEHICLE_CMD_RESULT_TEMPORARILY_REJECTED: return "temporarily rejected";
+            case Ack::VEHICLE_CMD_RESULT_DENIED: return "denied";
+            case Ack::VEHICLE_CMD_RESULT_UNSUPPORTED: return "unsupported";
+            case Ack::VEHICLE_CMD_RESULT_FAILED: return "failed";
+            default: return "not accepted";
+        }
     }
 }
 
@@ -42,6 +58,17 @@ Vehicle::Vehicle()
         qos,
         [this](px4_msgs::msg::VehicleStatus::UniquePtr status)
         {
+            if (status_received_ == Clock::time_point{} || status_.nav_state != status->nav_state ||
+                status_.arming_state != status->arming_state ||
+                status_.pre_flight_checks_pass != status->pre_flight_checks_pass ||
+                status_.failsafe != status->failsafe)
+            {
+                RCLCPP_INFO(get_logger(), "PX4 mode=%u, preflight=%s, armed=%s, failsafe=%s",
+                    static_cast<unsigned>(status->nav_state),
+                    status->pre_flight_checks_pass ? "pass" : "not ready",
+                    status->arming_state == px4_msgs::msg::VehicleStatus::ARMING_STATE_ARMED ? "yes" : "no",
+                    status->failsafe ? "yes" : "no");
+            }
             status_ = *status;
             status_received_ = Clock::now();
         });
@@ -54,6 +81,25 @@ Vehicle::Vehicle()
         {
             land_state_ = *state;
             land_received_ = Clock::now();
+        });
+
+    /* Log rejections addressed to this companion; status still confirms actual flight progress. */
+    command_ack_subscription_ = create_subscription<px4_msgs::msg::VehicleCommandAck>(
+        topic_name("/fmu/out/vehicle_command_ack", px4_msgs::msg::VehicleCommandAck::MESSAGE_VERSION),
+        qos,
+        [this](px4_msgs::msg::VehicleCommandAck::UniquePtr ack)
+        {
+            using Ack = px4_msgs::msg::VehicleCommandAck;
+            if (ack->target_system != status_.system_id || ack->target_component != companion_component_id ||
+                ack->result == Ack::VEHICLE_CMD_RESULT_ACCEPTED ||
+                ack->result == Ack::VEHICLE_CMD_RESULT_IN_PROGRESS)
+            {
+                return;
+            }
+            RCLCPP_WARN(get_logger(), "PX4 command %u: %s (result=%u, detail1=%u, detail2=%d)",
+                static_cast<unsigned>(ack->command), command_result_text(ack->result),
+                static_cast<unsigned>(ack->result), static_cast<unsigned>(ack->result_param1),
+                static_cast<int>(ack->result_param2));
         });
 
     control_publisher_ = create_publisher<px4_msgs::msg::OffboardControlMode>(
@@ -198,7 +244,7 @@ void Vehicle::send_command(std::uint32_t command, float param1, float param2)
     request.target_system = static_cast<std::uint8_t>(status_.system_id);
     request.target_component = status_.component_id;
     request.source_system = request.target_system;
-    request.source_component = 191; /* MAVLink companion-computer component ID. */
+    request.source_component = companion_component_id;
     request.from_external = true;
     command_publisher_->publish(request);
 }

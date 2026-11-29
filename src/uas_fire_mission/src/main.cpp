@@ -1,6 +1,6 @@
 /**
  * @file main.cpp
- * @brief Loads settings, serves pause/resume requests, and runs the SITL mission timer.
+ * @brief Loads a mission profile, serves pause/resume, and runs the SITL mission timer.
  *
  * main connects the timer and operator service to Mission; Vehicle handles PX4 topics.
  * @see https://docs.ros.org/en/jazzy/Tutorials/Beginner-Client-Libraries/Using-Parameters-In-A-Class-CPP.html
@@ -34,6 +34,12 @@ namespace
         config.hover_s = vehicle.declare_parameter<double>("hover_s", config.hover_s);
         config.waypoint_hold_s = vehicle.declare_parameter<double>("waypoint_hold_s", config.waypoint_hold_s);
         config.max_radius_m = vehicle.declare_parameter<double>("max_radius_m", config.max_radius_m);
+        config.room_x_min_m = vehicle.declare_parameter<double>("room_x_min_m", config.room_x_min_m);
+        config.room_x_max_m = vehicle.declare_parameter<double>("room_x_max_m", config.room_x_max_m);
+        config.room_y_min_m = vehicle.declare_parameter<double>("room_y_min_m", config.room_y_min_m);
+        config.room_y_max_m = vehicle.declare_parameter<double>("room_y_max_m", config.room_y_max_m);
+        config.room_yaw_deg = vehicle.declare_parameter<double>("room_yaw_deg", config.room_yaw_deg);
+        config.max_height_m = vehicle.declare_parameter<double>("max_height_m", config.max_height_m);
 
         if ((move && square) || ((move || square) && config.route != "hover"))
         {
@@ -48,11 +54,7 @@ namespace
         {
             config.route = "square";
         }
-        if (!fly && config.route != "hover")
-        {
-            RCLCPP_ERROR(vehicle.get_logger(), "Flight routes require fly:=true.");
-            return false;
-        }
+        /* A profile may be loaded for observation; only fly=true constructs a Mission. */
         return true;
     }
 }
@@ -118,7 +120,8 @@ int main(int argc, char* argv[])
     }
     else
     {
-        RCLCPP_INFO(vehicle->get_logger(), "Observing telemetry. Flight is disabled.");
+        RCLCPP_INFO(vehicle->get_logger(), "Observing telemetry. Profile route=%s; flight is disabled.",
+            config.route.c_str());
         rclcpp::spin(vehicle);
     }
 

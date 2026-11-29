@@ -30,5 +30,8 @@ ament_target_dependencies(mission rclcpp px4_msgs std_srvs)
 # Install where ros2 run searches for this package's executables.
 install(TARGETS mission DESTINATION lib/${PROJECT_NAME})
 
+# Install the launch file and editable mission profile where ROS can find them.
+install(DIRECTORY launch config DESTINATION share/${PROJECT_NAME})
+
 # Generate and install the metadata that registers this ROS package.
 ament_package()

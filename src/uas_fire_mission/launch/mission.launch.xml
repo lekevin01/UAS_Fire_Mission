@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<!--
+    File: mission.launch.xml
+    Purpose: Load the search profile; observe unless fly:=true is provided.
+    Reference: https://design.ros2.org/articles/roslaunch_xml.html
+-->
+<launch>
+    <arg name="fly" default="false" description="Enable the configured SITL flight."/>
+    <node pkg="uas_fire_mission" exec="mission" name="vehicle" output="screen">
+        <param from="$(find-pkg-share uas_fire_mission)/config/search.yaml"/>
+        <param name="fly" value="$(var fly)"/>
+    </node>
+</launch>

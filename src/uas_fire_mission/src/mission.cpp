@@ -1,6 +1,6 @@
 /**
  * @file mission.cpp
- * @brief Executes local SITL routes with waypoint pause/resume and confirmed landing.
+ * @brief Executes bounded local SITL routes with pause/resume and confirmed landing.
  *
  * The timer keeps Offboard messages flowing while telemetry confirms progress.
  * Durations use wall-clock time, including when PX4 runs at half speed.
@@ -26,6 +26,10 @@ Mission::Mission(Vehicle& vehicle, const Config& config, Clock::time_point now)
     RCLCPP_INFO(vehicle_.get_logger(), "SITL route=%s, altitude=%.2f m, waypoints=%zu",
         config_.route.c_str(), config_.altitude_m, waypoints_.size());
     RCLCPP_INFO(vehicle_.get_logger(),
+        "Local limits: room X=[%.2f, %.2f], Y=[%.2f, %.2f] m, yaw=%.1f deg, max height=%.2f m",
+        config_.room_x_min_m, config_.room_x_max_m, config_.room_y_min_m,
+        config_.room_y_max_m, config_.room_yaw_deg, config_.max_height_m);
+    RCLCPP_INFO(vehicle_.get_logger(),
         "SITL mission: waiting for telemetry and preflight checks. Keep QGroundControl connected.");
 }
 
@@ -42,6 +46,26 @@ bool Mission::configure_route(std::string& problem)
         problem = "max_radius_m must be between 1 and 10 metres.";
         return false;
     }
+    if (!std::isfinite(config_.room_x_min_m) || !std::isfinite(config_.room_x_max_m) ||
+        !std::isfinite(config_.room_y_min_m) || !std::isfinite(config_.room_y_max_m) ||
+        config_.room_x_min_m < -10.0 || config_.room_x_max_m > 10.0 ||
+        config_.room_y_min_m < -10.0 || config_.room_y_max_m > 10.0 ||
+        !inside_room(0.0, 0.0, 0.25))
+    {
+        problem = "Room bounds must be finite, within -10..10 m, and contain takeoff with a 0.25 m inset.";
+        return false;
+    }
+    if (!std::isfinite(config_.room_yaw_deg) || std::abs(config_.room_yaw_deg) > 180.0 ||
+        !std::isfinite(config_.max_height_m) || config_.max_height_m > 2.0 ||
+        config_.max_height_m < config_.altitude_m + 0.25)
+    {
+        problem = "room_yaw_deg must be -180..180; max_height_m must exceed altitude_m by 0.25 m and be <=2.";
+        return false;
+    }
+    /* Positive room yaw rotates room X from local North toward East. */
+    const double angle = config_.room_yaw_deg * std::acos(-1.0) / 180.0;
+    room_cos_ = std::cos(angle);
+    room_sin_ = std::sin(angle);
     if (!std::isfinite(config_.hover_s) || config_.hover_s < 0.0 || config_.hover_s > 60.0 ||
         !std::isfinite(config_.waypoint_hold_s) || config_.waypoint_hold_s < 0.0 ||
         config_.waypoint_hold_s > 30.0)
@@ -61,7 +85,7 @@ bool Mission::configure_route(std::string& problem)
         }
         const float leg = static_cast<float>(config_.leg_m);
         const double hold = config_.waypoint_hold_s;
-        /* Each row is {North offset, East offset, hold seconds}. */
+        /* Each row is {room X offset, room Y offset, hold seconds}. */
         if (config_.route == "square")
         {
             waypoints_ = {{leg, 0.0F, hold}, {leg, leg, hold},
@@ -102,9 +126,14 @@ bool Mission::configure_route(std::string& problem)
 
     for (const auto& waypoint : waypoints_)
     {
-        if (std::hypot(waypoint.north, waypoint.east) > plan_radius)
+        if (std::hypot(waypoint.x, waypoint.y) > plan_radius)
         {
             problem = "A waypoint exceeds the planning radius. Reduce the route size or increase max_radius_m.";
+            return false;
+        }
+        if (!inside_room(waypoint.x, waypoint.y, 0.25))
+        {
+            problem = "A waypoint does not fit 0.25 m inside the room bounds. Flight was not requested.";
             return false;
         }
     }
@@ -113,21 +142,21 @@ bool Mission::configure_route(std::string& problem)
 
 void Mission::make_search_waypoints()
 {
-    /* Alternate North/South passes, shifting East between lanes, then return to the start. */
+    /* Alternate along room X, shifting along room Y, then return to the start. */
     const auto steps = static_cast<std::size_t>(
         std::ceil(config_.search_width_m / config_.lane_spacing_m - 0.000001));
-    float previous_north = 0.0F;
+    float previous_x = 0.0F;
     for (std::size_t lane = 0; lane <= steps; ++lane)
     {
-        const float east = static_cast<float>(lane == steps ? config_.search_width_m :
+        const float y = static_cast<float>(lane == steps ? config_.search_width_m :
             std::min(config_.search_width_m, lane * config_.lane_spacing_m));
-        const float north = lane % 2 == 0 ? static_cast<float>(config_.search_length_m) : 0.0F;
+        const float x = lane % 2 == 0 ? static_cast<float>(config_.search_length_m) : 0.0F;
         if (lane != 0)
         {
-            waypoints_.push_back({previous_north, east, 0.0});
+            waypoints_.push_back({previous_x, y, 0.0});
         }
-        waypoints_.push_back({north, east, config_.waypoint_hold_s});
-        previous_north = north;
+        waypoints_.push_back({x, y, config_.waypoint_hold_s});
+        previous_x = x;
     }
     waypoints_.push_back({0.0F, 0.0F, 0.0});
 }
@@ -179,6 +208,17 @@ void Mission::update(Clock::time_point now)
         return;
     }
 
+    /* Check limits before publishing another route target, including while paused. */
+    if (control_confirmed && vehicle_.armed())
+    {
+        if (const char* problem = flight_limit_problem())
+        {
+            RCLCPP_ERROR(vehicle_.get_logger(), "%s", problem);
+            begin_landing(now, true);
+            return;
+        }
+    }
+
     /* A 100 ms timer publishes at 10 Hz, above PX4's required Offboard rate. */
     vehicle_.hold_position(target_north_, target_east_, target_down_, yaw_);
     switch (phase_)
@@ -212,7 +252,7 @@ bool Mission::set_paused(bool paused, Clock::time_point now)
         return false;
     }
     if (!vehicle_.flight_state_fresh() || !vehicle_.position_ready() || vehicle_.failsafe() ||
-        !vehicle_.armed() || !vehicle_.offboard() || frame_changed())
+        !vehicle_.armed() || !vehicle_.offboard() || frame_changed() || flight_limit_problem())
     {
         return false;
     }
@@ -287,15 +327,16 @@ void Mission::prepare_control(Clock::time_point now, double elapsed)
     {
         fail("Aircraft armed before this mission requested it. External control stopped.");
     }
-    else if (elapsed >= 3.0 && prepared_updates_ >= 30 && vehicle_.preflight_ok())
+    else if (elapsed >= 3.0 && prepared_updates_ >= 30)
     {
-        /* Three wall seconds provide >1 simulated second at your 0.5 speed. */
+        /* Select Offboard before evaluating mode-dependent arming checks. */
         vehicle_.request_offboard();
+        last_mode_request_ = now;
         enter(Phase::Offboard, now, "Requesting Offboard mode.");
     }
     else if (elapsed > 30.0)
     {
-        fail("Preflight checks did not pass. Check QGroundControl and PX4 messages.");
+        fail("Offboard preparation timed out before the required stream was sent.");
     }
 }
 
@@ -305,14 +346,23 @@ void Mission::confirm_offboard(Clock::time_point now, double elapsed)
     {
         fail("Aircraft armed outside this mission's arming step. External control stopped.");
     }
-    else if (vehicle_.offboard())
+    else if (vehicle_.offboard() && vehicle_.preflight_ok())
     {
+        /* PX4 must confirm Offboard and pass its arming checks; normal arming checks stay enabled. */
         vehicle_.arm();
-        enter(Phase::Arming, now, "Offboard confirmed. Requesting normal arming.");
+        enter(Phase::Arming, now, "Offboard and preflight checks confirmed. Requesting normal arming.");
     }
     else if (elapsed > 10.0)
     {
-        fail("Offboard mode was not confirmed.");
+        fail(vehicle_.offboard() ?
+            "Offboard confirmed, but PX4 preflight checks did not pass. Read the QGC arming report." :
+            "Offboard mode was not confirmed. Read PX4's mode rejection message.");
+    }
+    else if (!vehicle_.offboard() && now - last_mode_request_ >= std::chrono::seconds(1))
+    {
+        /* A slow simulation may reject the first request before its stream is ready. */
+        vehicle_.request_offboard();
+        last_mode_request_ = now;
     }
 }
 
@@ -330,16 +380,9 @@ void Mission::confirm_arming(Clock::time_point now, double elapsed)
 
 void Mission::fly(Clock::time_point now, double elapsed)
 {
-    const auto& position = vehicle_.position();
     if (!vehicle_.armed())
     {
         fail("Aircraft disarmed before the landing phase.");
-        return;
-    }
-    if (std::hypot(position.x - north_, position.y - east_) > config_.max_radius_m ||
-        ground_down_ - position.z > 2.0F)
-    {
-        begin_landing(now, true);
         return;
     }
     if (phase_ == Phase::Paused)
@@ -413,10 +456,10 @@ void Mission::move_horizontally(Clock::time_point now, double elapsed)
 
 void Mission::select_waypoint(Clock::time_point now)
 {
-    /* Convert a route offset into a target in the same NED frame as PX4 telemetry. */
+    /* Rotate a room offset into PX4 NED, then add the captured takeoff position. */
     const auto& waypoint = waypoints_[waypoint_index_];
-    target_north_ = north_ + waypoint.north;
-    target_east_ = east_ + waypoint.east;
+    target_north_ = static_cast<float>(north_ + room_cos_ * waypoint.x - room_sin_ * waypoint.y);
+    target_east_ = static_cast<float>(east_ + room_sin_ * waypoint.x + room_cos_ * waypoint.y);
     enter(Phase::Travel, now, "Following the next local waypoint.");
     RCLCPP_INFO(vehicle_.get_logger(), "Waypoint %zu/%zu: N=%.2f E=%.2f D=%.2f",
         waypoint_index_ + 1, waypoints_.size(), target_north_, target_east_, target_down_);
@@ -491,10 +534,47 @@ void Mission::enter(Phase phase, Clock::time_point now, const char* message)
 void Mission::begin_landing(Clock::time_point now, bool recovery)
 {
     recovery_landing_ = recovery;
+    /* While Land is pending, hold here rather than continue toward the old waypoint. */
+    if (vehicle_.position_ready() && !frame_changed())
+    {
+        const auto& position = vehicle_.position();
+        target_north_ = position.x;
+        target_east_ = position.y;
+        target_down_ = position.z;
+    }
     vehicle_.land();
     last_land_request_ = now;
     enter(Phase::Landing, now, recovery ?
-        "Flight checks failed. Requesting recovery landing." : "Flight sequence finished. Requesting landing.");
+        "Mission interrupted. Requesting recovery landing." : "Flight sequence finished. Requesting landing.");
+}
+
+bool Mission::inside_room(double x, double y, double margin) const
+{
+    return x >= config_.room_x_min_m + margin && x <= config_.room_x_max_m - margin &&
+        y >= config_.room_y_min_m + margin && y <= config_.room_y_max_m - margin;
+}
+
+const char* Mission::flight_limit_problem() const
+{
+    const auto& position = vehicle_.position();
+    const double north = position.x - north_;
+    const double east = position.y - east_;
+    /* Undo the room rotation so measured position and bounds share the same axes. */
+    const double x = room_cos_ * north + room_sin_ * east;
+    const double y = -room_sin_ * north + room_cos_ * east;
+    if (!inside_room(x, y, 0.0))
+    {
+        return "Estimated position crossed the local room boundary.";
+    }
+    if (std::hypot(north, east) > config_.max_radius_m)
+    {
+        return "Estimated position exceeded max_radius_m.";
+    }
+    if (ground_down_ - position.z > config_.max_height_m)
+    {
+        return "Estimated height exceeded max_height_m.";
+    }
+    return nullptr;
 }
 
 void Mission::fail(const char* message)

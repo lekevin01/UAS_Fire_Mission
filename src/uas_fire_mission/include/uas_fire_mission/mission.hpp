@@ -37,6 +37,14 @@ class Mission
             double hover_s{5.0};
             double waypoint_hold_s{2.0};
             double max_radius_m{2.0};
+
+            /* Allowed aircraft-centre offsets from takeoff, in the rotated room frame. */
+            double room_x_min_m{-0.75};
+            double room_x_max_m{5.25};
+            double room_y_min_m{-0.75};
+            double room_y_max_m{4.0};
+            double room_yaw_deg{0.0};
+            double max_height_m{2.0};
         };
 
         explicit Mission(Vehicle& vehicle, const Config& config,
@@ -85,6 +93,10 @@ class Mission
 
         bool configure_route(std::string& problem);
         void make_search_waypoints();
+        /** @brief Test room coordinates; planned targets use an extra 0.25 m inset. */
+        bool inside_room(double x, double y, double margin) const;
+        /** @brief Describe an estimated-position limit violation, or return nullptr. */
+        const char* flight_limit_problem() const;
 
         void enter(Phase phase, Clock::time_point now, const char* message);
         void begin_landing(Clock::time_point now, bool recovery);
@@ -95,17 +107,18 @@ class Mission
         Vehicle& vehicle_;
         Config config_;
 
-        /** @brief A horizontal offset from the start, in metres, and a hold time in seconds. */
+        /** @brief A room-frame offset from takeoff, in metres, and a hold time in seconds. */
         struct Waypoint
         {
-            float north;
-            float east;
+            float x;
+            float y;
             double hold_seconds;
         };
         std::vector<Waypoint> waypoints_;
         std::size_t waypoint_index_{};
         Phase phase_{Phase::Waiting};
         Clock::time_point phase_started_;
+        Clock::time_point last_mode_request_{};
         Clock::time_point last_land_request_{};
         Clock::time_point last_wait_log_{};
 
@@ -117,6 +130,8 @@ class Mission
         float ground_down_{};
         float target_down_{};
         float yaw_{};
+        double room_cos_{1.0};
+        double room_sin_{};
         std::uint8_t xy_reset_{};
         std::uint8_t z_reset_{};
         std::uint8_t heading_reset_{};

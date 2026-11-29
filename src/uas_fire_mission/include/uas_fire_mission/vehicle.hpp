@@ -15,6 +15,7 @@
 #include <px4_msgs/msg/offboard_control_mode.hpp>
 #include <px4_msgs/msg/trajectory_setpoint.hpp>
 #include <px4_msgs/msg/vehicle_command.hpp>
+#include <px4_msgs/msg/vehicle_command_ack.hpp>
 #include <px4_msgs/msg/vehicle_land_detected.hpp>
 #include <px4_msgs/msg/vehicle_local_position.hpp>
 #include <px4_msgs/msg/vehicle_status.hpp>
@@ -66,6 +67,7 @@ class Vehicle : public rclcpp::Node
         rclcpp::Subscription<px4_msgs::msg::VehicleLocalPosition>::SharedPtr position_subscription_;
         rclcpp::Subscription<px4_msgs::msg::VehicleStatus>::SharedPtr status_subscription_;
         rclcpp::Subscription<px4_msgs::msg::VehicleLandDetected>::SharedPtr land_subscription_;
+        rclcpp::Subscription<px4_msgs::msg::VehicleCommandAck>::SharedPtr command_ack_subscription_;
 
         /* Publishers carry requests to PX4; PX4 still controls the motors. */
         rclcpp::Publisher<px4_msgs::msg::OffboardControlMode>::SharedPtr control_publisher_;
