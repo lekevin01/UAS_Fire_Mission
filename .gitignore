@@ -6,3 +6,7 @@
 /src/Micro-XRCE-DDS-Agent/
 /src/px4_msgs/
 /.vscode/
+__pycache__/
+
+# Local agent skills/context
+/.dsh/
