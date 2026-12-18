@@ -4,6 +4,11 @@ Pi 5 (Ubuntu Server) + Waveshare Thermal USB Camera (B).
 Vendor Pysenxor handles USB; our driver wraps it.
 Driver `0.1.0`, backend Pysenxor `1.4.1`.
 
+Official docs: [Waveshare Thermal USB Camera (B)](<https://www.waveshare.com/wiki/Thermal_USB_Camera_(B)>),
+[MI0802 datasheet](https://files.waveshare.com/wiki/Thermal-Camera-HAT/MI0802--Datasheet--v1.0.1.pdf),
+[MI48x4 datasheet](https://files.waveshare.com/wiki/Thermal-Camera-HAT/MI48x4--Datasheet--v4.0.5.pdf),
+[Pysenxor SDK zip](https://files.waveshare.com/wiki/Thermal-Camera-HAT/Pysenxor-master.zip).
+
 ## Copy-paste workflow
 
 All commands are complete and ready to run.
