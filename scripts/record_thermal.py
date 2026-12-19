@@ -53,7 +53,7 @@ except ImportError as error:
 logger = logging.getLogger("record_thermal")
 
 DEFAULT_FPS = 15.0
-DEFAULT_PALETTE = "rainbow2"
+DEFAULT_PALETTE = "inferno"
 DISPLAY_SCALE = 5
 RAW_BATCH_FRAMES = 60
 FILTER_PARAMETERS = {"blur_ks": 3, "d": 5, "sigmaColor": 27, "sigmaSpace": 27}
