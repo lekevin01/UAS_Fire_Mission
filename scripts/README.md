@@ -19,12 +19,16 @@ All commands are complete and ready to run.
 cd ~/Workspace/UAS_Fire_Mission
 source ~/thermal-venv/bin/activate
 python3 scripts/example_read_frame.py
-python3 scripts/record_thermal.py --seconds 10
+python3 scripts/record_thermal.py
 ```
 
 - `example_read_frame.py` prints the frame shape and temperature range.
-- `record_thermal.py` records 10 seconds into a new folder in `~/Downloads/`
-  on the Pi. `~/Downloads/latest` points to the newest recording.
+- `record_thermal.py` starts the camera in continuous mode and runs until you
+  press `Ctrl+C`. It writes into a new folder in `~/Downloads/` on the Pi.
+  `~/Downloads/latest` points to the newest recording.
+- Add `--seconds 10` to the record command if you want a short test clip that
+  stops by itself. The `.npz` files are written in 60-frame chunks; that is
+  file batching, not a periodic camera capture.
 - The `MI48` warnings are normal.
 - Expected frame shape: `(62, 80)`. Each run contains `thermal.mp4`,
   `temperatures-*.npz`, and `metadata.json`.
@@ -61,7 +65,7 @@ For the newest run, the exact command is the `latest` one above.
 
 | Option | Meaning |
 | --- | --- |
-| `--seconds N` | Stop after N seconds; without it, record until `Ctrl+C`. |
+| `--seconds N` | Optional stop timer. Without it, record continuously until `Ctrl+C`. |
 | `--output DIR` | Put recordings in DIR instead of `~/Downloads`. |
 | `--fps N` | Requested frame rate; default 15. |
 | `--palette NAME` | Color palette; default `rainbow2`, `inferno` for hotspots. |
@@ -75,7 +79,7 @@ On the Pi:
 ```bash
 cd ~/Workspace/UAS_Fire_Mission
 source ~/thermal-venv/bin/activate
-python3 scripts/record_thermal.py --seconds 10 --palette inferno --temp-range 20 400
+python3 scripts/record_thermal.py --palette inferno --temp-range 20 400
 ```
 
 On the laptop:
