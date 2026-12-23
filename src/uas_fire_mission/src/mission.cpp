@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 
 #include "uas_fire_mission/mission.hpp"
 #include "uas_fire_mission/vehicle.hpp"
@@ -71,6 +72,12 @@ bool Mission::configure_route(std::string& problem)
         config_.waypoint_hold_s > 30.0)
     {
         problem = "hover_s must be 0..60 and waypoint_hold_s must be 0..30 seconds.";
+        return false;
+    }
+    if (!std::isfinite(config_.pause_timeout_s) ||
+        config_.pause_timeout_s < 1.0 || config_.pause_timeout_s > 120.0)
+    {
+        problem = "pause_timeout_s must be between 1 and 120 seconds.";
         return false;
     }
 
@@ -244,37 +251,100 @@ void Mission::update(Clock::time_point now)
     }
 }
 
-bool Mission::set_paused(bool paused, Clock::time_point now)
+Mission::PauseResult Mission::set_paused(bool paused, Clock::time_point now)
 {
     /* Only interrupt horizontal waypoint flight, never takeoff or landing. */
     if (phase_ != Phase::Travel && phase_ != Phase::HoldWaypoint && phase_ != Phase::Paused)
     {
-        return false;
+        return {false, "Rejected: pause/resume is only available during waypoint flight."};
     }
-    if (!vehicle_.flight_state_fresh() || !vehicle_.position_ready() || vehicle_.failsafe() ||
-        !vehicle_.armed() || !vehicle_.offboard() || frame_changed() || flight_limit_problem())
+    if (!vehicle_.flight_state_fresh() || vehicle_.failsafe())
     {
-        return false;
+        return {false, "Rejected: PX4 telemetry is stale or a failsafe is active."};
     }
-    if (phase_ == Phase::Paused && now - phase_started_ >= std::chrono::seconds(30))
+    if (!vehicle_.position_ready() || frame_changed())
     {
-        return false; /* Do not let a late service request bypass the pause timeout. */
+        return {false, "Rejected: local position is not ready or its frame changed."};
+    }
+    if (!vehicle_.armed() || !vehicle_.offboard())
+    {
+        return {false, "Rejected: aircraft is not armed in Offboard mode."};
+    }
+    if (flight_limit_problem() != nullptr)
+    {
+        return {false, "Rejected: aircraft is outside the configured flight limits."};
+    }
+    if (phase_ == Phase::Paused &&
+        now - phase_started_ >= std::chrono::duration<double>(config_.pause_timeout_s))
+    {
+        /* Do not let a late service request bypass the pause timeout. */
+        return {false, "Rejected: pause timeout expired; recovery landing is in progress."};
     }
 
-    if (paused && phase_ != Phase::Paused)
+    if (paused)
     {
+        if (phase_ == Phase::Paused)
+        {
+            return {true, "Already paused; holding position."};
+        }
         /* Hold the measured horizontal position while retaining route altitude and heading. */
         const auto& position = vehicle_.position();
         target_north_ = position.x;
         target_east_ = position.y;
-        enter(Phase::Paused, now, "Route paused. Holding position; resume within 30 seconds.");
+        char message[160];
+        std::snprintf(message, sizeof(message),
+            "Pause accepted; holding position at route altitude. Resume within %.1f s.",
+            config_.pause_timeout_s);
+        enter(Phase::Paused, now, message);
+        return {true, message};
     }
-    else if (!paused && phase_ == Phase::Paused)
+    if (phase_ != Phase::Paused)
     {
-        /* Keep the waypoint index. Approach it again and restart its normal hold. */
-        select_waypoint(now);
+        return {true, "Not paused; nothing to resume."};
     }
-    return true;
+    /* Keep the waypoint index. Approach it again and restart its normal hold. */
+    select_waypoint(now);
+    return {true, "Resume accepted; continuing toward the current waypoint."};
+}
+
+Mission::State Mission::state(Clock::time_point now) const
+{
+    State result;
+    result.phase = phase_name();
+    result.paused = phase_ == Phase::Paused;
+    result.finished = finished();
+    result.succeeded = succeeded();
+    result.pause_remaining_s = 0.0;
+    if (phase_ == Phase::Paused)
+    {
+        const double elapsed = std::chrono::duration<double>(now - phase_started_).count();
+        result.pause_remaining_s = std::max(0.0, config_.pause_timeout_s - elapsed);
+    }
+    result.waypoint_index = waypoint_index_;
+    result.waypoint_count = waypoints_.size();
+    result.route = config_.route;
+    result.detail = detail_;
+    return result;
+}
+
+const char* Mission::phase_name() const
+{
+    switch (phase_)
+    {
+        case Phase::Waiting: return "waiting";
+        case Phase::Preparing: return "preparing";
+        case Phase::Offboard: return "offboard";
+        case Phase::Arming: return "arming";
+        case Phase::Takeoff: return "takeoff";
+        case Phase::Hover: return "hover";
+        case Phase::Travel: return "travel";
+        case Phase::HoldWaypoint: return "hold_waypoint";
+        case Phase::Paused: return "paused";
+        case Phase::Landing: return "landing";
+        case Phase::Done: return "done";
+        case Phase::Failed: return "failed";
+    }
+    return "unknown";
 }
 
 void Mission::wait_for_vehicle(Clock::time_point now, double elapsed)
@@ -387,9 +457,11 @@ void Mission::fly(Clock::time_point now, double elapsed)
     }
     if (phase_ == Phase::Paused)
     {
-        if (elapsed >= 30.0)
+        if (elapsed >= config_.pause_timeout_s)
         {
-            RCLCPP_WARN(vehicle_.get_logger(), "Pause timed out. Requesting recovery landing.");
+            RCLCPP_WARN(vehicle_.get_logger(),
+                "Pause timed out after %.1f s. Requesting recovery landing.",
+                config_.pause_timeout_s);
             begin_landing(now, true);
         }
         return;
@@ -523,12 +595,13 @@ bool Mission::succeeded() const
     return phase_ == Phase::Done;
 }
 
-void Mission::enter(Phase phase, Clock::time_point now, const char* message)
+void Mission::enter(Phase phase, Clock::time_point now, const std::string& message)
 {
     phase_ = phase;
     phase_started_ = now;
     settled_updates_ = 0;
-    RCLCPP_INFO(vehicle_.get_logger(), "%s", message);
+    detail_ = message;
+    RCLCPP_INFO(vehicle_.get_logger(), "%s", message.c_str());
 }
 
 void Mission::begin_landing(Clock::time_point now, bool recovery)
@@ -580,6 +653,7 @@ const char* Mission::flight_limit_problem() const
 void Mission::fail(const char* message)
 {
     phase_ = Phase::Failed;
+    detail_ = message;
     /* No force-disarm or mode override: PX4 retains its configured failsafe behavior. */
     RCLCPP_ERROR(vehicle_.get_logger(), "%s", message);
 }

@@ -15,9 +15,14 @@
 
     <!-- ROS build support, followed by libraries needed to build and run the node. -->
     <buildtool_depend>ament_cmake</buildtool_depend>
+    <buildtool_depend>rosidl_default_generators</buildtool_depend>
     <depend>rclcpp</depend>
     <depend>px4_msgs</depend>
+    <depend>std_msgs</depend>
     <depend>std_srvs</depend>
+    <exec_depend>rosidl_default_runtime</exec_depend>
+
+    <member_of_group>rosidl_interface_packages</member_of_group>
 
     <!-- Standard ROS launch tools and the XML launch-file frontend. -->
     <exec_depend>ros2launch</exec_depend>

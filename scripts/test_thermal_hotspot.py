@@ -77,15 +77,36 @@ class HotspotDetectorTests(unittest.TestCase):
 
         for second in (1, 2, 3):
             events.extend(detector.update(hot, second * 1_000_000_000))
-        detector.update(empty, 4_000_000_000)
-        for second in (5, 6, 7):
+        # Absent longer than the 4 s reacquire timeout: a real disappearance.
+        for second in (4, 5, 6, 7, 8):
+            detector.update(empty, second * 1_000_000_000)
+        for second in (9, 10, 11):
             events.extend(detector.update(hot, second * 1_000_000_000))
 
         self.assertEqual(len(events), 2)
         self.assertEqual(
             [event.first_seen_ns for event in events],
-            [1_000_000_000, 5_000_000_000],
+            [1_000_000_000, 9_000_000_000],
         )
+
+    def test_brief_dropout_does_not_reemit_same_hotspot(self):
+        detector = HotspotDetector(make_config())
+        hot = make_frame([(30, 40)])
+        empty = make_frame()
+        events = []
+
+        for second in (1, 2, 3):
+            events.extend(detector.update(hot, second * 1_000_000_000))
+        # A held hotspot can flicker for a frame or two; it is still the same one.
+        detector.update(empty, 4_000_000_000)
+        for second in (5, 6, 7):
+            events.extend(detector.update(hot, second * 1_000_000_000))
+        detector.update(empty, 8_000_000_000)
+        for second in (9, 10, 11):
+            events.extend(detector.update(hot, second * 1_000_000_000))
+
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].first_seen_ns, 1_000_000_000)
 
     def test_duplicate_timestamp_is_ignored(self):
         detector = HotspotDetector(make_config(confirm_frames=2))

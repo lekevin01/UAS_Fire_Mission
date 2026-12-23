@@ -16,7 +16,9 @@ Live code uses the same class:
 Each call with a newer timestamp is one fresh frame.  A connected region at or
 above the threshold must be matched in ``confirm_frames`` consecutive fresh
 frames before one ``HotspotEvent`` is emitted.  A region that stays hot is not
-reported again; after it disappears, a later appearance is a new hotspot.
+reported again.  A reported region may briefly drop out for up to
+``reacquire_timeout_s`` and still count as the same hotspot; only after a longer
+disappearance is a later appearance a new hotspot.
 
 Coordinates are pixels in the 80x62 frame: ``x`` is the column and ``y`` is
 the row.
@@ -42,6 +44,7 @@ DEFAULT_THRESHOLD_C = 60.0
 DEFAULT_MIN_AREA_PX = 4
 DEFAULT_CONFIRM_FRAMES = 3
 DEFAULT_MATCH_DISTANCE_PX = 10.0
+DEFAULT_REACQUIRE_TIMEOUT_S = 4.0
 DEFAULT_DETECT_FPS = 5.0
 
 
@@ -53,6 +56,7 @@ class HotspotConfig:
     min_area_px: int = DEFAULT_MIN_AREA_PX
     confirm_frames: int = DEFAULT_CONFIRM_FRAMES
     match_distance_px: float = DEFAULT_MATCH_DISTANCE_PX
+    reacquire_timeout_s: float = DEFAULT_REACQUIRE_TIMEOUT_S
 
     def __post_init__(self) -> None:
         if not math.isfinite(self.threshold_c):
@@ -66,6 +70,13 @@ class HotspotConfig:
             or self.match_distance_px <= 0
         ):
             raise ValueError("match_distance_px must be positive and finite.")
+        if (
+            not math.isfinite(self.reacquire_timeout_s)
+            or self.reacquire_timeout_s < 0
+        ):
+            raise ValueError(
+                "reacquire_timeout_s must be non-negative and finite."
+            )
 
 
 @dataclass(frozen=True)
@@ -121,6 +132,7 @@ class _Track:
     center_y: float
     frames: int
     first_seen_ns: int
+    last_seen_ns: int
     reported: bool = False
 
 
@@ -130,8 +142,10 @@ class HotspotDetector:
     One call to :meth:`update` is one detector tick.  It finds 8-connected
     regions at or above ``threshold_c``, ignores regions smaller than
     ``min_area_px``, and matches each region to the nearest surviving track.
-    A track is dropped when no region matches it in a frame, so the required
-    persistence is consecutive fresh frames.
+    Unreported tracks are dropped when no region matches them in a frame, so
+    confirmation requires consecutive fresh frames.  A reported track is kept
+    for up to ``reacquire_timeout_s`` so brief flicker does not re-trigger the
+    same hotspot.
     """
 
     def __init__(self, config: Optional[HotspotConfig] = None):
@@ -166,6 +180,9 @@ class HotspotDetector:
                 )
             )
         self._last_timestamp_ns = timestamp_ns
+        reacquire_ns = int(
+            round(self.config.reacquire_timeout_s * 1_000_000_000)
+        )
 
         components = self._find_components(temperature)
         remaining = list(range(len(components)))
@@ -186,12 +203,18 @@ class HotspotDetector:
                     best_index = index
 
             if best_index is None:
+                if (
+                    track.reported
+                    and timestamp_ns - track.last_seen_ns <= reacquire_ns
+                ):
+                    updated_tracks.append(track)
                 continue
 
             component = components[best_index]
             remaining.remove(best_index)
             track.center_x = component.center_x
             track.center_y = component.center_y
+            track.last_seen_ns = timestamp_ns
             track.frames += 1
             updated_tracks.append(track)
             if (
@@ -210,6 +233,7 @@ class HotspotDetector:
                 center_y=component.center_y,
                 frames=1,
                 first_seen_ns=timestamp_ns,
+                last_seen_ns=timestamp_ns,
             )
             updated_tracks.append(track)
             if track.frames >= self.config.confirm_frames:
@@ -417,6 +441,14 @@ def parse_args(argv=None):
         help="Maximum centroid movement between frames (default: %(default)s).",
     )
     parser.add_argument(
+        "--reacquire-seconds",
+        type=float,
+        default=DEFAULT_REACQUIRE_TIMEOUT_S,
+        metavar="SECONDS",
+        help="How long a reported hotspot may briefly disappear and still "
+        "count as the same hotspot (default: %(default)s).",
+    )
+    parser.add_argument(
         "--detect-fps",
         type=float,
         default=DEFAULT_DETECT_FPS,
@@ -431,6 +463,7 @@ def parse_args(argv=None):
             min_area_px=args.min_area,
             confirm_frames=args.frames,
             match_distance_px=args.match_distance,
+            reacquire_timeout_s=args.reacquire_seconds,
         )
     except ValueError as error:
         parser.error(str(error))

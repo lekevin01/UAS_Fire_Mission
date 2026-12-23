@@ -10,6 +10,7 @@ publish JPEG previews into ``LatestValue`` mailboxes and this server exposes:
     /rgb/stream       RGB MJPEG
     /rgb/snapshot.jpg one RGB JPEG
     /status.json      RGB state used by the page to refresh after failures
+    /events           confirmed hotspot events for the laptop pause bridge
 
 The browser is only a consumer: closing it never stops the capture threads.
 """
@@ -25,7 +26,7 @@ import time
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Optional, Tuple
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 logger = logging.getLogger("live_preview")
 
@@ -185,6 +186,46 @@ class LatestValue:
             return self._closed
 
 
+class EventLog:
+    """Thread-safe ordered log of confirmed events for the pause bridge.
+
+    Event IDs start at 1 and never repeat during this process.  Only the
+    newest ``max_events`` entries are kept.
+    """
+
+    def __init__(self, max_events: int = 200) -> None:
+        self._condition = threading.Condition()
+        self._events = []
+        self._next_id = 1
+        self._max_events = max(1, int(max_events))
+
+    def publish(self, payload: dict) -> int:
+        with self._condition:
+            event_id = self._next_id
+            self._next_id += 1
+            event = dict(payload)
+            event["id"] = event_id
+            self._events.append((event_id, event))
+            if len(self._events) > self._max_events:
+                del self._events[: -self._max_events]
+            self._condition.notify_all()
+            return event_id
+
+    def latest_id(self) -> int:
+        with self._condition:
+            if not self._events:
+                return 0
+            return self._events[-1][0]
+
+    def since(self, event_id: int) -> list:
+        with self._condition:
+            return [
+                dict(event)
+                for stored_id, event in self._events
+                if stored_id > event_id
+            ]
+
+
 @dataclass(frozen=True)
 class PreviewImage:
     """One rendered JPEG; low_c/high_c are used only for thermal frames."""
@@ -246,6 +287,8 @@ class LiveHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_snapshot(self.server.preview, "thermal")
             elif path == "/status.json":
                 self._send_status()
+            elif path == "/events":
+                self._send_events()
             elif path in ("/rgb/stream", "/rgb/snapshot.jpg"):
                 stats = self.server.stats
                 if stats.rgb_disabled:
@@ -289,6 +332,28 @@ class LiveHTTPRequestHandler(BaseHTTPRequestHandler):
                 "rgb_available": stats.rgb_available,
                 "rgb_stopped": stats.rgb_stopped,
                 "rgb_error": stats.rgb_error,
+            }
+        ).encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _send_events(self) -> None:
+        query = parse_qs(urlsplit(self.path).query)
+        raw_since = query.get("since", ["0"])[0]
+        try:
+            since = int(raw_since)
+        except ValueError:
+            self.send_error(400, "since must be an integer.")
+            return
+        events = self.server.events.since(since)
+        body = json.dumps(
+            {
+                "latest_id": self.server.events.latest_id(),
+                "events": events,
             }
         ).encode("utf-8")
         self.send_response(200)
@@ -365,12 +430,14 @@ class LiveHTTPServer(ThreadingHTTPServer):
         stop_event: threading.Event,
         stats: LiveStats,
         rgb_preview: Optional[LatestValue] = None,
+        events: Optional[EventLog] = None,
     ) -> None:
         super().__init__(address, LiveHTTPRequestHandler)
         self.preview = preview
         self.rgb_preview = rgb_preview
         self.stop_event = stop_event
         self.stats = stats
+        self.events = events if events is not None else EventLog()
 
 
 def _guess_lan_ip() -> Optional[str]:

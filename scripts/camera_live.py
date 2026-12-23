@@ -69,6 +69,7 @@ from thermal_hotspot import (
     DEFAULT_DETECT_FPS,
     DEFAULT_MATCH_DISTANCE_PX,
     DEFAULT_MIN_AREA_PX,
+    DEFAULT_REACQUIRE_TIMEOUT_S,
     DEFAULT_THRESHOLD_C,
     HotspotConfig,
     HotspotDetector,
@@ -294,6 +295,14 @@ def parse_args(argv=None):
         metavar="PIXELS",
         help="Maximum centroid movement between frames (default: %(default)s).",
     )
+    parser.add_argument(
+        "--hotspot-reacquire-seconds",
+        type=float,
+        default=DEFAULT_REACQUIRE_TIMEOUT_S,
+        metavar="SECONDS",
+        help="How long a reported hotspot may briefly disappear and still "
+        "count as the same hotspot (default: %(default)s).",
+    )
     args = parser.parse_args(argv)
 
     if not math.isfinite(args.fps) or args.fps <= 0:
@@ -334,6 +343,7 @@ def parse_args(argv=None):
             min_area_px=args.hotspot_min_area,
             confirm_frames=args.hotspot_frames,
             match_distance_px=args.hotspot_match_distance,
+            reacquire_timeout_s=args.hotspot_reacquire_seconds,
         )
     except ValueError as error:
         parser.error(str(error))
@@ -400,6 +410,7 @@ def run(args) -> int:
                     min_area_px=args.hotspot_min_area,
                     confirm_frames=args.hotspot_frames,
                     match_distance_px=args.hotspot_match_distance,
+                    reacquire_timeout_s=args.hotspot_reacquire_seconds,
                 )
             )
             if args.detect
@@ -422,9 +433,12 @@ def run(args) -> int:
         camera.start()
 
         def on_hotspot(event: HotspotEvent) -> None:
+            event_id = server.events.publish(event.to_dict())
             logger.warning("HOTSPOT CONFIRMED: %s", event.describe())
             logger.debug(
-                "Hotspot event JSON: %s", json.dumps(event.to_dict())
+                "Hotspot event #%d JSON: %s",
+                event_id,
+                json.dumps(event.to_dict()),
             )
             # Stage 3 plug-in point: send this event to a ROS 2 pause client
             # (for example, an HTTP POST to a small bridge on the laptop that
@@ -479,12 +493,14 @@ def run(args) -> int:
         if args.detect:
             logger.info(
                 "Hotspot detection: %.1f Hz, threshold %.1f C, min area %d px, "
-                "persistence %d fresh frames, match distance %.1f px.",
+                "persistence %d fresh frames, match distance %.1f px, "
+                "reacquire timeout %.1f s.",
                 args.detect_fps,
                 args.hotspot_threshold,
                 args.hotspot_min_area,
                 args.hotspot_frames,
                 args.hotspot_match_distance,
+                args.hotspot_reacquire_seconds,
             )
         else:
             logger.info(

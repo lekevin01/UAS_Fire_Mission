@@ -12,7 +12,15 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(px4_msgs REQUIRED)
+find_package(std_msgs REQUIRED)
 find_package(std_srvs REQUIRED)
+find_package(rosidl_default_generators REQUIRED)
+
+# Custom state message published on /mission/state.
+rosidl_generate_interfaces(${PROJECT_NAME}
+    msg/MissionState.msg
+    DEPENDENCIES std_msgs
+)
 
 # These source files form one executable: ros2 run uas_fire_mission mission.
 add_executable(mission
@@ -25,7 +33,9 @@ add_executable(mission
 target_compile_features(mission PRIVATE cxx_std_17)
 target_compile_options(mission PRIVATE -Wall -Wextra -Wpedantic)
 target_include_directories(mission PRIVATE include)
-ament_target_dependencies(mission rclcpp px4_msgs std_srvs)
+ament_target_dependencies(mission rclcpp px4_msgs std_msgs std_srvs)
+rosidl_get_typesupport_target(cpp_typesupport_target ${PROJECT_NAME} rosidl_typesupport_cpp)
+target_link_libraries(mission "${cpp_typesupport_target}")
 
 # Install where ros2 run searches for this package's executables.
 install(TARGETS mission DESTINATION lib/${PROJECT_NAME})

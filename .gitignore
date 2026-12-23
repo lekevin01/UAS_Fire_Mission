@@ -3,6 +3,7 @@
 /log/
 /.cache/
 /compile_commands.json
+/vendor/
 /src/Micro-XRCE-DDS-Agent/
 /src/px4_msgs/
 /.vscode/
@@ -10,3 +11,6 @@ __pycache__/
 
 # Local agent skills/context
 /.dsh/
+
+# Local ML environment, datasets, weights, and runs
+/.ml/

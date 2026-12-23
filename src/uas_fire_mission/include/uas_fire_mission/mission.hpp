@@ -36,6 +36,7 @@ class Mission
             double lane_spacing_m{0.5};
             double hover_s{5.0};
             double waypoint_hold_s{2.0};
+            double pause_timeout_s{30.0};
             double max_radius_m{2.0};
 
             /* Allowed aircraft-centre offsets from takeoff, in the rotated room frame. */
@@ -51,12 +52,36 @@ class Mission
             Clock::time_point now = Clock::now());
         /** @brief Check feedback and advance one step; main calls this every 100 ms. */
         void update(Clock::time_point now);
+
+        /** @brief Outcome of a pause/resume request, suitable for a service response. */
+        struct PauseResult
+        {
+            bool success;
+            std::string message;
+        };
+
+        /** @brief Read-only snapshot published on /mission/state. */
+        struct State
+        {
+            std::string phase;
+            bool paused;
+            bool finished;
+            bool succeeded;
+            double pause_remaining_s;
+            std::size_t waypoint_index;
+            std::size_t waypoint_count;
+            std::string route;
+            std::string detail;
+        };
+
         /**
          * @brief Pause waypoint flight at the current horizontal position, or resume its waypoint.
          * Rejects requests outside healthy, armed Offboard waypoint flight. Altitude stays fixed.
-         * Repeated requests are harmless; a pause expires after 30 wall seconds.
+         * Repeated requests are harmless; a pause expires after pause_timeout_s wall seconds.
          */
-        bool set_paused(bool paused, Clock::time_point now = Clock::now());
+        PauseResult set_paused(bool paused, Clock::time_point now = Clock::now());
+        /** @brief Current phase, pause timeout, waypoint progress, and last detail message. */
+        State state(Clock::time_point now = Clock::now()) const;
         /** @brief True after either successful completion or a failure. */
         bool finished() const;
         bool succeeded() const;
@@ -98,11 +123,12 @@ class Mission
         /** @brief Describe an estimated-position limit violation, or return nullptr. */
         const char* flight_limit_problem() const;
 
-        void enter(Phase phase, Clock::time_point now, const char* message);
+        void enter(Phase phase, Clock::time_point now, const std::string& message);
         void begin_landing(Clock::time_point now, bool recovery);
         void fail(const char* message);
         bool at_target() const;
         bool frame_changed() const;
+        const char* phase_name() const;
 
         Vehicle& vehicle_;
         Config config_;
@@ -118,6 +144,7 @@ class Mission
         std::size_t waypoint_index_{};
         Phase phase_{Phase::Waiting};
         Clock::time_point phase_started_;
+        std::string detail_{"Waiting for telemetry and preflight checks."};
         Clock::time_point last_mode_request_{};
         Clock::time_point last_land_request_{};
         Clock::time_point last_wait_log_{};

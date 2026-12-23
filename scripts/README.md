@@ -11,6 +11,7 @@ Thermal docs: [Waveshare Thermal USB Camera (B)](<https://www.waveshare.com/wiki
 [Pysenxor SDK zip](https://files.waveshare.com/wiki/Thermal-Camera-HAT/Pysenxor-master.zip).
 RGB docs: [OS02K10 2MP IR-CUT USB Camera (A)](https://www.waveshare.com/product/raspberry-pi/cameras/usb-cameras/os02k10-2mp-ir-cut-usb-camera-a.htm),
 [OS02K10 documentation](https://docs.waveshare.com/OS02K10-2MP-IR-CUT-USB-Camera-A).
+Fire confirmation ML baseline: [fire-confirmation.md](../fire-confirmation.md).
 
 ## Copy-paste workflow
 
@@ -52,16 +53,17 @@ Endpoints served by `thermal_live.py`:
 | `/rgb/stream` | RGB MJPEG stream |
 | `/rgb/snapshot.jpg` | One RGB JPEG |
 | `/status.json` | Diagnostic RGB state; the page uses it to refresh after a camera change |
+| `/events` | Confirmed hotspot events as JSON; used by the laptop pause bridge |
 
 `/rgb/*` returns `404` with `--no-rgb`, and `503` when RGB is not running
 (for example, after a runtime failure). Thermal endpoints keep working.
 
-On the laptop, test a single RGB frame: replace `<pi-ip>` with the address from
-the startup URL (the startup log prints the real address; use the part before
-`:8080`). `curl -o` saves the file:
+On the laptop, test a single RGB frame. When prompted, paste the Pi URL printed
+at startup (the same URL you open in the browser); `curl -o` saves the file:
 
 ```bash
-curl -o ~/Downloads/live-rgb.jpg http://<pi-ip>:8080/rgb/snapshot.jpg
+read -rp "Paste the Pi URL printed at startup: " PI_URL
+curl -o ~/Downloads/live-rgb.jpg "${PI_URL%/}/rgb/snapshot.jpg"
 ```
 
 The same pattern with `/snapshot.jpg` downloads one thermal frame.
@@ -81,6 +83,7 @@ The same pattern with `/snapshot.jpg` downloads one thermal frame.
 | `--hotspot-min-area PIXELS` | Minimum connected hotspot size in pixels; default 4. |
 | `--hotspot-frames N` | Consecutive fresh frames needed to confirm a hotspot; default 3. |
 | `--hotspot-match-distance PIXELS` | Maximum centroid movement between frames; default 10. |
+| `--hotspot-reacquire-seconds N` | How long a reported hotspot may briefly disappear and still count as the same one; default 4. |
 | `--no-rgb` | Do not open or preview the RGB camera. |
 | `--rgb-device DEVICE` | RGB device such as `/dev/video0` or index `0`; default auto-detect. |
 | `--rgb-width PIXELS` | Requested RGB width; default 1280. |
@@ -91,35 +94,41 @@ The same pattern with `/snapshot.jpg` downloads one thermal frame.
 
 ### One-time Pi setup / permissions
 
-The Pi user needs the `dialout` group (thermal camera) and the `video` group
-(RGB camera). Check with `groups`, then add both:
+The Pi user needs permission to use both cameras. In the Pi terminal, check:
+
+```bash
+groups
+```
+
+If both `dialout` and `video` are not listed, add them:
 
 ```bash
 sudo usermod -aG dialout,video "$USER"
 ```
 
-- Apply the change in the current SSH terminal with `newgrp video` (this starts
-  a new shell with the new group), or reconnect/reopen the terminal so both
-  groups apply. **No Pi reboot is needed.**
-- On the project Pi, `~/thermal-venv` already has Pysenxor, OpenCV (V4L2
-  backend), NumPy, cmapy, Matplotlib, pyserial, crcmod, and FFmpeg. The RGB
-  camera needs **no new Python packages**; it only uses V4L2/OpenCV, which is
-  already installed.
-- `source ~/thermal-venv/bin/activate` makes `python3` use the venv in that
-  terminal. Activate it in every new terminal before running these scripts.
-- Optional: IR-CUT and fill-light control needs `v4l-utils`
-  (`sudo apt install v4l-utils`); preview does not need it.
+Then run this once in the terminal:
+
+```bash
+newgrp video
+```
+
+That switches the current terminal to the new permission. Closing and reopening
+the terminal also works. **No Pi reboot is needed.**
+
+- `dialout` is for the thermal camera; `video` is for the RGB camera.
+- The camera Python packages are already installed in `~/thermal-venv`. The
+  RGB camera needs no extra packages.
+- The commands below include `source ~/thermal-venv/bin/activate`; that tells
+  the terminal to use the camera's Python environment.
 
 ### Record thermal video (on the Pi)
 
 ```bash
 cd ~/Workspace/UAS_Fire_Mission
 source ~/thermal-venv/bin/activate
-python3 scripts/example_read_frame.py
 python3 scripts/record_thermal.py
 ```
 
-- `example_read_frame.py` prints the frame shape and temperature range.
 - `record_thermal.py` starts the camera in continuous mode and runs until you
   press `Ctrl+C`. It writes into a new folder in `~/Downloads/` on the Pi.
   `~/Downloads/latest` points to the newest recording.
@@ -154,13 +163,12 @@ For the newest run, the exact command is the `latest` one above.
 | --- | --- |
 | `cd ~/Workspace/UAS_Fire_Mission` | Change this terminal into the project folder. `~` means your home folder. |
 | `source ~/thermal-venv/bin/activate` | Run the activation file in this terminal. It makes `python3` use the venv's Python for this terminal only. |
-| `python3 scripts/example_read_frame.py` | Run that Python file using the active Python. |
 | `scp -r SOURCE DEST` | Copy files over SSH. `-r` means recursive, which is needed for folders. |
 | `uas:PATH` | The `PATH` on the Pi. `uas` is the laptop's SSH alias for it. |
 | `~/Downloads/latest/.` | The contents of the newest recording folder on the Pi. |
 | `<run-directory>` | The timestamped folder name printed by the recorder. |
 | `curl -o FILE URL` | Download URL into FILE on the laptop. `-o` names the output file. |
-| `<pi-ip>` | The Pi address printed in the startup URL (the part before `:8080`). |
+| `PI_URL` | The Pi URL printed at startup; paste it when a command prompts for it. |
 
 ### Recorder options
 
@@ -194,25 +202,14 @@ hotspots. Without `--temp-range`, colors auto-scale to the scene, so the
 hottest object gets the hot color; that is why a body can show red. Use the
 `.npz` temperatures for detection.
 
-### See the palettes (optional)
-
-On the Pi:
-
-```bash
-cd ~/Workspace/UAS_Fire_Mission
-source ~/thermal-venv/bin/activate
-python3 scripts/palette_preview.py
-```
-
-On the laptop:
-
-```bash
-scp uas:~/Downloads/thermal-palettes.png ~/Downloads/
-```
+### Thermal palettes (optional)
 
 <p align="center">
   <img src="thermal-palettes.png" alt="Thermal palettes" width="600">
 </p>
+
+Pick a palette with `--palette NAME` in either `thermal_live.py` or
+`record_thermal.py` (for example `inferno`, `ironbow`, or `rainbow2`).
 
 ## RGB camera
 
@@ -232,16 +229,8 @@ OpenCV's V4L2 backend.
   a run, the page reports `RGB camera stopped` (it polls `/status.json` and
   refreshes), `/rgb/snapshot.jpg` returns `503`, and thermal capture continues.
 
-Probe the camera on the Pi:
-
-```bash
-cd ~/Workspace/UAS_Fire_Mission
-source ~/thermal-venv/bin/activate
-python3 scripts/example_read_rgb_frame.py
-```
-
-The probe prints the USB video devices, the actual resolution, and the frame
-shape. A 1280x720 color frame prints `(720, 1280, 3)`.
+Confirm the RGB camera in the live preview page; `/rgb/snapshot.jpg` returns
+the 1280x720 JPEG.
 
 Optional IR-CUT and fill light (not needed for preview): install `v4l-utils`
 with `sudo apt install v4l-utils`, then use the
@@ -264,13 +253,15 @@ v4l2-ctl -d /dev/video0 --set-ctrl gain=0
 
 ## Hotspot detection
 
-The detector finds persistent hot regions in the 80x62 temperature frames. The
-offline replay and the live detector use the same code; see
-[How the code works](#how-the-code-works) for where detection runs.
+The detector finds persistent hot regions in the 80x62 temperature frames.
 
-### Offline replay (on the Pi)
+### Test on a saved recording (offline replay)
 
-Replay the newest thermal recording first:
+"Offline replay" means running the detector on a saved recording instead of the
+live camera. It lets you test and tune without pointing the camera at a heat
+source; the live detector uses the same code.
+
+Run it on the newest recording:
 
 ```bash
 cd ~/Workspace/UAS_Fire_Mission
@@ -278,14 +269,12 @@ source ~/thermal-venv/bin/activate
 python3 scripts/thermal_hotspot.py ~/Downloads/latest --threshold 40.5 --min-area 4 --frames 3
 ```
 
-- On the 184-frame 2026-12-19 recording that was `latest` during testing, this
-  command produced one event: peak 41.2 C, area 21 px, centre x=53.6, y=32.6.
-  The replay's 5 Hz frames peak at 41.4 C; the full recording peaks at 41.7 C.
+- On the saved room recording used during testing, this reported one event
+  (`peak 41.2 C, area 21 px`).
 - The default threshold is 60 C, intended for real fire. Normal room recordings
   peak around 36-42 C, so use lower thresholds only for replay testing.
-- Replay simulates 5 Hz (`--detect-fps`) from the stored timestamps and skips
-  frames the same way live detection does.
-- Coordinates are pixels in the 80x62 frame: x is the column, y is the row.
+- It steps through the recording at 5 Hz (`--detect-fps`), just like the live
+  detector.
 
 Offline options:
 
@@ -295,6 +284,7 @@ Offline options:
 | `--min-area PIXELS` | Minimum connected region size in pixels; default 4. |
 | `--frames N` | Consecutive fresh frames required to confirm; default 3. |
 | `--match-distance PIXELS` | Maximum centroid movement between fresh frames; default 10. |
+| `--reacquire-seconds N` | How long a reported hotspot may briefly disappear and still count as the same one; default 4. |
 | `--detect-fps N` | Simulated detector rate in Hz; default 5. |
 
 ### Live detection (on the Pi)
@@ -314,13 +304,80 @@ python3 scripts/thermal_live.py --detect --hotspot-threshold 60
   (`--hotspot-frames`) contain an 8-connected region at or above the threshold
   (`--hotspot-threshold`) with at least `--hotspot-min-area` pixels, matched to
   the same region within `--hotspot-match-distance` pixels between frames.
-- Once reported, a hotspot is not repeated while it stays present. After it
-  disappears, a later appearance is a new event.
+- Once reported, a hotspot is not repeated while it stays present. If it
+  flickers out briefly, it is still treated as the same hotspot; only after it
+  has been gone longer than `--hotspot-reacquire-seconds` (default 4 s) does a
+  later appearance count as a new event.
 - Live hotspot options are the same as in
   [Live preview options](#live-preview-options); `--detect-fps` defaults to 5.
-- No ROS 2 pause bridge yet: events are logged, not wired to `/mission/pause`.
-  A ROS 2 bridge would run on the laptop, because the Pi has no ROS 2; see
-  [pause and resume](../simulation.md#future-vision-integration-pause-and-resume).
+
+### Pause the mission from a hotspot (ROS 2 bridge)
+
+The Pi has no ROS 2, so a small bridge on the laptop watches the Pi's `/events`
+endpoint and calls `/mission/pause`.
+
+On the Pi (leave this running):
+
+```bash
+cd ~/Workspace/UAS_Fire_Mission
+source ~/thermal-venv/bin/activate
+python3 scripts/thermal_live.py --detect --hotspot-threshold 60
+```
+
+On the laptop, start the simulation and mission first. Start the PX4 headless
+server, the MicroXRCEAgent, and the mission node as described in
+[simulation.md](../simulation.md); `/mission/pause` is always advertised, but it
+rejects requests when the mission is not flying. Wait for
+`Following the next local waypoint` in the mission terminal.
+
+To keep the laptop side to one terminal (agent + mission + bridge), run:
+
+```bash
+cd ~/Workspace/UAS_Fire_Mission
+bash scripts/run_pause_stack.sh
+```
+
+When prompted, paste the Pi URL printed at startup. The script starts the
+MicroXRCEAgent, launches the mission with `fly:=true`, starts the bridge, and
+follows their logs. `Ctrl+C` stops all three. Pass `--pi-url URL` and
+`--resume-after 5` directly if you prefer; without `--resume-after` it
+defaults to 5 seconds, and `--resume-after 0` waits for manual resume.
+
+The mission and bridge run headless. PX4, QGroundControl, and the Pi live
+preview stay in their own tabs; if you want the Gazebo window too, open it
+after the stack is running (see [simulation.md](../simulation.md)).
+
+Or run the three laptop pieces separately:
+
+```bash
+cd ~/Workspace/UAS_Fire_Mission
+source /opt/ros/jazzy/setup.bash
+source ~/Workspace/UAS_Fire_Mission/install/setup.bash
+read -rp "Paste the Pi URL printed at startup: " PI_URL
+python3 scripts/hotspot_pause_bridge.py --pi-url "$PI_URL" --resume-after 5
+```
+
+- When prompted, paste the Pi's printed URL (the same one you open in the
+  browser).
+- A confirmed hotspot makes the bridge call `/mission/pause` with `true`.
+  `--resume-after 5` calls it with `false` again after 5 seconds.
+- A held hotspot is reported once; brief dropouts under 4 s
+  (`--hotspot-reacquire-seconds`) are treated as the same hotspot. While
+  already paused, the bridge ignores new hotspot events until it resumes.
+- Leave out `--resume-after` to keep the mission paused until you resume it:
+  `ros2 service call /mission/pause std_srvs/srv/SetBool "{data: false}"`
+- The pause limit is `pause_timeout_s` (default 30 s in
+  `src/uas_fire_mission/config/search.yaml`); after that the mission requests
+  landing.
+- The mission node always advertises `/mission/pause`; without `fly:=true` it
+  rejects requests with a message. It also publishes `/mission/state` with
+  phase, pause remaining time, and waypoint progress
+  (`ros2 topic echo /mission/state --once`).
+- The bridge only acts on events confirmed after it starts. To test with an
+  event already on the Pi, add `--include-existing`.
+- If the mission node is not running, the bridge logs that the service is
+  unavailable and keeps watching; if it is running without `fly:=true`, the
+  pause request is rejected with a message.
 
 ### Unit tests
 
@@ -332,7 +389,7 @@ source ~/thermal-venv/bin/activate
 python3 -m unittest discover -s scripts -p 'test_*.py' -v
 ```
 
-20 tests pass: 8 hotspot detector tests, 5 RGB camera driver tests, and 7 live
+23 tests pass: 9 hotspot detector tests, 5 RGB camera driver tests, and 9 live
 preview/HTTP tests. The RGB and HTTP tests use fake buffers, not camera hardware.
 
 ## How the code works
@@ -356,6 +413,7 @@ Live data flow:
 thermal camera -> capture thread -> LatestValue
     -> preview thread (8 fps) -> ThermalRenderer -> JPEG -> /stream, /snapshot.jpg
     -> detector thread (5 Hz, --detect) -> HotspotDetector -> confirmed events
+         -> /events -> laptop hotspot_pause_bridge.py -> /mission/pause
 
 RGB camera -> capture thread -> LatestValue
     -> preview thread (8 fps) -> JPEG -> /rgb/stream, /rgb/snapshot.jpg
@@ -368,8 +426,8 @@ RGB camera -> capture thread -> LatestValue
   5). Frames are skipped at those ticks, not in capture.
 - The HTTP server runs separately from capture. Closing a tab or browser ends
   only that MJPEG client; capture and detection keep running.
-- Detector events are separate from the preview: they are logged, not drawn on
-  the video.
+- Detector events are separate from the preview: they are logged and served at
+  `/events`, not drawn on the video.
 - Only `camera_live.py` knows about both cameras. Thermal capture, preview, and
   detection loops live in `thermal_feed.py`; RGB capture and preview loops live
   in `rgb_feed.py`; the generic MJPEG/HTTP server, page, and latest-frame
@@ -377,10 +435,9 @@ RGB camera -> capture thread -> LatestValue
   `thermal_camera/camera.py` and `rgb_camera.py`.
 - **One program per camera:** `thermal_live.py` / `camera_live.py` owns the
   thermal serial port.
-  Do not run `record_thermal.py` or `example_read_frame.py` while it is running;
-  a second opener interrupts the thermal camera. The RGB camera is a separate
-  USB device; stop other programs that open `/dev/video0` while live preview
-  runs.
+  Do not run `record_thermal.py` while it is running; a second opener interrupts
+  the thermal camera. The RGB camera is a separate USB device; stop other
+  programs that open `/dev/video0` while live preview runs.
 - The live thermal preview reuses `ThermalRenderer` from `record_thermal.py`, so
   its colors match the recorded video.
 
@@ -390,13 +447,8 @@ Files:
   returns a `ThermalFrame` with `temperature_c` (62x80) and a timestamp.
 - `scripts/record_thermal.py` — the recorder. Uses the driver to save the color
   video and the raw temperature files.
-- `scripts/example_read_frame.py` — reads one thermal frame and prints its
-  min/max.
-- `scripts/palette_preview.py` — writes the palette picture.
 - `scripts/rgb_camera.py` — the RGB driver. Opens a UVC camera (OS02K10) and
   returns an `RgbFrame` with `.bgr` and a timestamp.
-- `scripts/example_read_rgb_frame.py` — lists USB video devices and reads one
-  RGB frame.
 - `scripts/live_preview.py` — generic preview mailboxes, MJPEG/HTTP server,
   browser page, and RGB status endpoint.
 - `scripts/thermal_feed.py` — thermal capture, preview rendering, and optional
@@ -406,6 +458,10 @@ Files:
   server together.
 - `scripts/thermal_live.py` — thin wrapper so the existing live command works.
 - `scripts/thermal_hotspot.py` — hotspot detector and offline replay.
+- `scripts/hotspot_pause_bridge.py` — laptop ROS 2 bridge from Pi hotspot
+  events to `/mission/pause`.
+- `scripts/run_pause_stack.sh` — one-terminal launcher for the agent, mission,
+  and bridge.
 - `scripts/test_thermal_hotspot.py`, `scripts/test_rgb_camera.py`,
   `scripts/test_camera_live.py` — unit tests.
 

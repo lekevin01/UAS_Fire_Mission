@@ -18,6 +18,7 @@ import numpy as np
 
 import camera_live
 from live_preview import (
+    EventLog,
     LatestValue,
     LiveHTTPServer,
     LiveStats,
@@ -40,6 +41,23 @@ class LatestValueTests(unittest.TestCase):
         mailbox.close()
         self.assertTrue(mailbox.closed)
         self.assertEqual(mailbox.wait_for_newer(2, timeout=0.01), (2, "second"))
+
+
+class EventLogTests(unittest.TestCase):
+    def test_event_ids_and_since(self):
+        events = EventLog(max_events=2)
+        self.assertEqual(events.latest_id(), 0)
+        self.assertEqual(events.publish({"a": 1}), 1)
+        self.assertEqual(events.publish({"a": 2}), 2)
+        self.assertEqual(events.publish({"a": 3}), 3)
+        self.assertEqual(events.latest_id(), 3)
+        self.assertEqual(
+            [event["id"] for event in events.since(0)], [2, 3]
+        )
+        self.assertEqual(
+            [event["id"] for event in events.since(2)], [3]
+        )
+        self.assertEqual(events.since(3), [])
 
 
 class IndexHtmlTests(unittest.TestCase):
@@ -163,6 +181,42 @@ class LiveHttpTests(unittest.TestCase):
                     self.get(server, path)
                 self.assertEqual(caught.exception.code, 404)
                 caught.exception.close()
+        finally:
+            self.stop_server(*resources)
+
+    def test_events_endpoint(self):
+        stats = LiveStats(rgb_disabled=True)
+        resources = self.start_server(stats)
+        try:
+            _, _, _, server, _ = resources
+            first = server.events.publish(
+                {"peak_temperature_c": 70.0, "area_px": 5}
+            )
+            second = server.events.publish(
+                {"peak_temperature_c": 80.0, "area_px": 9}
+            )
+            self.assertNotEqual(first, second)
+
+            _, body = self.get(server, "/events")
+            payload = json.loads(body)
+            self.assertEqual(payload["latest_id"], second)
+            self.assertEqual(
+                [event["id"] for event in payload["events"]],
+                [first, second],
+            )
+
+            _, body = self.get(
+                server, "/events?since={}".format(first)
+            )
+            payload = json.loads(body)
+            self.assertEqual(
+                [event["id"] for event in payload["events"]], [second]
+            )
+
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                self.get(server, "/events?since=bad")
+            self.assertEqual(caught.exception.code, 400)
+            caught.exception.close()
         finally:
             self.stop_server(*resources)
 
